@@ -104,6 +104,8 @@ pub struct Status {
     pub profiles: Vec<String>,
     /// A proteção de temperatura está forçando as FANs no máximo.
     pub overheat: bool,
+    /// Só alguns modelos têm CoolBoost.
+    pub has_cool_boost: bool,
     pub error: Option<String>,
     /// Preenchido apenas quando pedido.
     pub history: Vec<Sample>,

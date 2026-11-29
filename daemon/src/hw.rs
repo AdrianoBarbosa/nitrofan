@@ -2,9 +2,13 @@
 
 use crate::control::Target;
 use nitrofan_common::Sample;
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 const DEVICE: &str = "/sys/devices/platform/acer-wmi";
+const COOL_BOOST: &str = "/sys/devices/platform/acer-wmi/nitro_sense/cool_boost";
 const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
 const PROFILE_CHOICES: &str = "/sys/firmware/acpi/platform_profile_choices";
 
@@ -96,11 +100,17 @@ impl Hardware {
         fs::write(PROFILE, profile)
     }
 
+    pub fn has_cool_boost(&self) -> bool {
+        Path::new(COOL_BOOST).exists()
+    }
+
     pub fn set_cool_boost(&self, on: bool) -> io::Result<()> {
-        let path = format!("{DEVICE}/nitro_sense/cool_boost");
+        if !self.has_cool_boost() {
+            return Ok(());
+        }
         let value = if on { "1" } else { "0" };
-        if fs::read_to_string(&path)?.trim() != value {
-            fs::write(&path, value)?;
+        if fs::read_to_string(COOL_BOOST)?.trim() != value {
+            fs::write(COOL_BOOST, value)?;
         }
         Ok(())
     }

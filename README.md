@@ -1,6 +1,10 @@
 # NitroFan
 
 Controle das FANs do Acer Nitro AN515-57 no Linux, no estilo do NitroSense.
+Veja os [modelos suportados](#modelos-suportados).
+
+> Projeto não oficial, sem vínculo com a Acer. Testado só em um AN515-57 (BIOS
+> V1.22). Mexer nas FANs é por sua conta e risco.
 
 - Modos Auto, Máximo, Manual e Curva (pontos arrastáveis, uma curva para CPU e outra para GPU)
 - Gráficos de temperatura e RPM dos últimos 10 minutos
@@ -26,25 +30,43 @@ O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 - A velocidade mínima é 20%.
 - Se o serviço parar ou falhar ao controlar as FANs, elas voltam para o automático.
 
+## Modelos suportados
+
+Lista tirada do código do [driver](#driver) no commit fixado: são os modelos em
+que ele expõe o controle das FANs (PWM). **Só o AN515-57 foi testado com o
+NitroFan**; os demais devem funcionar, mas ninguém confirmou.
+
+| Modelo | Controle das FANs | Perfis de energia | CoolBoost | Testado com o NitroFan |
+|---|:-:|:-:|:-:|:-:|
+| Nitro AN515-57 | ✅ | ✅ | ✅ | ✅ (BIOS V1.22) |
+| Nitro AN515-46 | ✅ | ✅ | ❌ | ❌ |
+| Nitro AN515-58 | ✅ | ✅ | ❌ | ❌ |
+| Nitro ANV15-51 | ✅ | ✅ | ❌ | ❌ |
+| Predator PH16-72 | ✅ | ✅ | ❌ | ❌ |
+| Predator PHN16-72 | ✅ | ✅ | ❌ | ❌ |
+| Predator PT14-51 | ✅ | ✅ | ❌ | ❌ |
+
+Para ver o nome do seu: `cat /sys/class/dmi/id/product_name`. Outros modelos que
+o driver reconhece sem PWM não funcionam com o NitroFan. Se testar um da lista,
+abra uma issue contando o resultado.
+
 ## Driver
 
-Depende do módulo [acer-wmi-linuwu](https://github.com/adityaruplaha/acer-wmi-linuwu)
-(testado no commit `e7227e0`, versão `7.3.0.1`, kernel 7.3.6, BIOS V1.22), que
-substitui o `acer_wmi` do kernel.
+O NitroFan depende do módulo de kernel
+[acer-wmi-linuwu](https://github.com/adityaruplaha/acer-wmi-linuwu) (GPL), que
+substitui o `acer_wmi` original. Precisa de kernel 6.14 ou mais novo.
 
 ```sh
-git clone https://github.com/adityaruplaha/acer-wmi-linuwu && cd acer-wmi-linuwu
-pkexec sh -c 'cd "$1" && dkms add . && dkms install acer-wmi-linuwu/7.3.0.1 && modprobe -r acer_wmi && modprobe acer_wmi' sh "$PWD"
+./install-driver.sh --check      # só mostra a situação, sem mudar nada
+./install-driver.sh              # instala
+./install-driver.sh --uninstall  # volta ao driver original
 ```
 
-O DKMS recompila o módulo a cada kernel novo. Se uma atualização quebrar a
-compilação, o serviço não sobe e o firmware segue controlando as FANs.
-
-Para voltar ao driver original:
-
-```sh
-pkexec dkms remove acer-wmi-linuwu/7.3.0.1 --all
-```
+O script confere o modelo, instala as dependências que faltarem (pacman, apt ou
+dnf), baixa o commit `e7227e0` (versão `7.3.0.1`, testada no kernel 7.3.6) e
+instala via DKMS, que recompila o módulo a cada kernel novo. Foi usado apenas em
+Arch Linux. Se uma atualização quebrar a compilação, o serviço não sobe e o
+firmware segue controlando as FANs.
 
 ## Instalar o app
 
@@ -64,3 +86,7 @@ cargo test
 cargo clippy --all-targets
 journalctl -u nitrofand -f
 ```
+
+## Licença
+
+[MIT](LICENSE). O driver é um projeto separado, sob GPL, e não é distribuído aqui.

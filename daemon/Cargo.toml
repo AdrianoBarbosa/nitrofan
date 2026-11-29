@@ -2,6 +2,8 @@
 name = "nitrofand"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 nitrofan-common = { version = "0.1.0", path = "../common" }

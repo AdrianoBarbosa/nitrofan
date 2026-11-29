@@ -198,6 +198,7 @@ fn handle(
         profile: hardware.profile(),
         profiles: hardware.profiles(),
         overheat: state.overheat,
+        has_cool_boost: hardware.has_cool_boost(),
         error: state.error.clone(),
         history: if history {
             state.history.iter().copied().collect()

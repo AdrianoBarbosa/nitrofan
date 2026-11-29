@@ -325,6 +325,9 @@ impl App {
                         .send(Request::SetProfile(status.profiles[i].clone()));
                 }
             }
+            if !status.has_cool_boost {
+                return;
+            }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 widgets::toggle(ui, &mut self.draft.cool_boost);
