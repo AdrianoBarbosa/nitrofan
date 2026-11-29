@@ -14,6 +14,15 @@ as_root() {
     return "$status"
 }
 
+# O início automático só vale no próximo login, e sem o ícone a tecla N não
+# abre a janela. Troca também um ícone antigo que tenha ficado rodando.
+start_tray() {
+    pkill -u "$(id -u)" -f '^(/usr/local/bin/)?nitrofan --tray' || true
+    sleep 1
+    systemd-run --user --collect --quiet /usr/local/bin/nitrofan --tray ||
+        echo "O ícone da bandeja aparece no próximo login." >&2
+}
+
 ask() {
     question="O NitroFan não está instalado. Instalar agora o serviço e, se faltar, o driver? Será pedida a senha de administrador."
     if command -v kdialog >/dev/null; then
@@ -37,6 +46,7 @@ case "${1:-}" in
     ;;
 --install)
     as_root
+    start_tray
     has_pwm || echo "Falta o driver. Execute este AppImage com --install-driver." >&2
     ;;
 --uninstall)
@@ -44,8 +54,11 @@ case "${1:-}" in
     ;;
 *)
     if [ ! -e /etc/systemd/system/nitrofand.service ] && ask; then
-        { has_pwm || "$PAYLOAD/install-driver.sh"; } && as_root ||
+        if { has_pwm || "$PAYLOAD/install-driver.sh"; } && as_root; then
+            start_tray
+        else
             echo "A instalação não foi concluída." >&2
+        fi
     fi
     exec "$PAYLOAD/target/release/nitrofan" "$@"
     ;;
