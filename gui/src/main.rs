@@ -1,48 +1,45 @@
 //! Janela no estilo NitroSense.
 
 mod client;
+mod theme;
+mod tray;
 mod widgets;
 
 use client::Shared;
-use eframe::egui::{self, Color32, RichText};
-use nitrofan_common::{CPU, Config, GPU, MIN_DUTY, Mode, Request, Status};
+use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, UiBuilder, vec2};
+use nitrofan_common::{CPU, Config, GPU, MIN_DUTY, Mode, Request, Status, duty_at};
 use std::sync::{Arc, Mutex, mpsc};
+use theme::{ACCENT, CPU_COLOR, GPU_COLOR, WEAK};
+use widgets::Metric;
 
-pub const ACCENT: Color32 = Color32::from_rgb(230, 45, 55);
-pub const SECOND: Color32 = Color32::from_rgb(60, 170, 240);
 const NAMES: [&str; 2] = ["CPU", "GPU"];
+const COLORS: [Color32; 2] = [CPU_COLOR, GPU_COLOR];
+const MODES: [(Mode, &str, &str); 4] = [
+    (Mode::Auto, "Auto", "Firmware decide"),
+    (Mode::Max, "Máximo", "100% sempre"),
+    (Mode::Manual, "Manual", "Velocidade fixa"),
+    (Mode::Curve, "Curva", "Por temperatura"),
+];
+/// Espaço entre os blocos da janela.
+const GAP: f32 = 12.0;
 
 fn main() -> eframe::Result {
+    if std::env::args().any(|arg| arg == "--tray") {
+        tray::run();
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("nitrofan")
-            .with_inner_size([820.0, 860.0])
+            .with_title("NitroFan")
+            .with_inner_size([1100.0, 760.0])
             .with_min_inner_size([640.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
         "NitroFan",
         options,
-        Box::new(|cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.all_styles_mut(|style| {
-                style.visuals.selection.bg_fill = ACCENT;
-                style.visuals.selection.stroke.color = Color32::WHITE;
-                style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-                style.spacing.button_padding = egui::vec2(14.0, 6.0);
-            });
-            let (shared, commands) = client::spawn(cc.egui_ctx.clone());
-            Ok(Box::new(App {
-                shared,
-                commands,
-                draft: Config::default(),
-                dragging: false,
-                sent: Config::default(),
-                sent_count: 0,
-                curve_fan: CPU,
-                dragged: None,
-            }))
-        }),
+        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
     )
 }
 
@@ -63,121 +60,285 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let shared = self.shared.clone();
         let shared = shared.lock().unwrap();
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    if let Some(error) = &shared.error {
-                        ui.colored_label(ACCENT, error);
-                    }
-                    let Some(status) = &shared.status else {
-                        ui.spinner();
-                        return;
-                    };
-                    // Há comandos sem resposta: o valor da tela ainda é o mais novo.
-                    let pending = self.sent_count > shared.done;
-                    if !self.dragging && !pending {
-                        self.draft = status.config.clone();
-                    }
-                    if let Some(error) = &status.error {
-                        ui.colored_label(ACCENT, error);
-                    }
-                    if status.overheat {
-                        ui.colored_label(ACCENT, "Temperatura alta: FANs forçadas no máximo");
-                    }
-                    self.gauges(ui, status);
-                    ui.separator();
-                    self.controls(ui, status, pending);
-                    ui.separator();
-                    widgets::history(ui, &shared.history);
-                });
-        });
+        // Há comandos sem resposta: o valor da tela ainda é o mais novo.
+        let pending = self.sent_count > shared.done;
+
+        egui::Panel::top("header")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(18, 19, 23))
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .stroke(egui::Stroke::new(1.0, theme::CARD_STROKE)),
+            )
+            .show(ui, |ui| header(ui, &shared, pending));
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(14))
+            .show(ui, |ui| {
+                let Some(status) = &shared.status else {
+                    placeholder(ui, shared.error.as_deref());
+                    return;
+                };
+                if !self.dragging && !pending {
+                    self.draft = status.config.clone();
+                }
+                alerts(ui, &shared, status);
+
+                let mut dragging = false;
+                let size = ui.available_size();
+                if size.x >= 920.0 && size.y >= 560.0 {
+                    self.dashboard(ui, &shared, status, &mut dragging);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.stacked(ui, &shared, status, &mut dragging));
+                }
+                self.sync(status, pending, dragging);
+            });
     }
 }
 
 impl App {
-    fn gauges(&self, ui: &mut egui::Ui, status: &Status) {
-        ui.columns(2, |columns| {
-            for (fan, ui) in columns.iter_mut().enumerate() {
-                widgets::gauge(
-                    ui,
-                    NAMES[fan],
-                    status.sample.temp[fan],
-                    status.sample.rpm[fan],
-                );
+    fn new(ctx: &egui::Context) -> Self {
+        theme::apply(ctx);
+        let (shared, commands) = client::spawn(ctx.clone());
+        Self {
+            shared,
+            commands,
+            draft: Config::default(),
+            dragging: false,
+            sent: Config::default(),
+            sent_count: 0,
+            curve_fan: CPU,
+            dragged: None,
+        }
+    }
+
+    /// Janela grande: duas colunas que ocupam toda a altura, sem rolagem.
+    fn dashboard(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &Shared,
+        status: &Status,
+        dragging: &mut bool,
+    ) {
+        let full = ui.available_rect_before_wrap();
+        let left_width = (full.width() * 0.45).clamp(440.0, 540.0);
+        let left = Rect::from_min_size(full.min, vec2(left_width, full.height()));
+        let right = Rect::from_min_max(full.min + vec2(left_width + GAP, 0.0), full.max);
+
+        ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
+            ui.spacing_mut().item_spacing.y = GAP;
+            self.gauges(ui, status, 190.0);
+            self.fan_control(ui, status, None, dragging);
+        });
+
+        // O bloco de energia fica embaixo e os gráficos dividem o resto. A
+        // altura do bloco de energia vem do quadro anterior.
+        let id = egui::Id::unique("energy-height");
+        let energy_height = ui.data(|d| d.get_temp(id)).unwrap_or(150.0_f32);
+        let energy = Rect::from_min_max(
+            egui::pos2(right.left(), right.bottom() - energy_height),
+            right.max,
+        );
+        let used = ui
+            .scope_builder(UiBuilder::new().max_rect(energy), |ui| {
+                self.energy(ui, status)
+            })
+            .response
+            .rect
+            .height();
+        if (used - energy_height).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(id, used));
+            ui.ctx().request_repaint();
+        }
+
+        let chart_height = (right.height() - energy_height - 2.0 * GAP) / 2.0;
+        for (i, metric) in [Metric::Temp, Metric::Rpm].into_iter().enumerate() {
+            let rect = Rect::from_min_size(
+                right.min + vec2(0.0, i as f32 * (chart_height + GAP)),
+                vec2(right.width(), chart_height),
+            );
+            ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+                chart(ui, shared, status, metric, None);
+            });
+        }
+        ui.allocate_rect(full, egui::Sense::hover());
+    }
+
+    /// Janela pequena: os blocos um embaixo do outro, com rolagem.
+    fn stacked(
+        &mut self,
+        ui: &mut egui::Ui,
+        shared: &Shared,
+        status: &Status,
+        dragging: &mut bool,
+    ) {
+        ui.spacing_mut().item_spacing.y = GAP;
+        self.gauges(ui, status, 180.0);
+        self.fan_control(ui, status, Some(220.0), dragging);
+        self.energy(ui, status);
+        chart(ui, shared, status, Metric::Temp, Some(170.0));
+        chart(ui, shared, status, Metric::Rpm, Some(170.0));
+    }
+
+    fn gauges(&self, ui: &mut egui::Ui, status: &Status, height: f32) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::title(ui, "Temperatura e FANs");
+            ui.columns(2, |columns| {
+                for (fan, ui) in columns.iter_mut().enumerate() {
+                    widgets::gauge(
+                        ui,
+                        NAMES[fan],
+                        COLORS[fan],
+                        status.sample.temp[fan],
+                        status.sample.rpm[fan],
+                        &target(status, fan),
+                        height,
+                    );
+                }
+            });
+        });
+    }
+
+    /// Escolha do modo e o painel de ajuste do modo escolhido. Sem altura
+    /// fixa, o editor de curva ocupa o espaço que sobrar.
+    fn fan_control(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &Status,
+        curve_height: Option<f32>,
+        dragging: &mut bool,
+    ) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if curve_height.is_none() {
+                ui.set_min_height(ui.available_height());
+            }
+            theme::title(ui, "Modo das FANs");
+            let items = MODES.map(|(_, title, subtitle)| (title, subtitle));
+            let selected = MODES.iter().position(|m| m.0 == self.draft.mode);
+            if let Some(i) = widgets::segmented(ui, &items, selected, 52.0) {
+                self.draft.mode = MODES[i].0;
+            }
+            ui.add_space(4.0);
+
+            match self.draft.mode {
+                Mode::Auto => {
+                    ui.label("O firmware do notebook decide a velocidade, como vem de fábrica.");
+                    ui.weak("Use Manual ou Curva para escolher você mesmo a velocidade.");
+                    ui.weak(
+                        "A proteção de temperatura do NitroFan atua só nos modos Manual e Curva.",
+                    );
+                }
+                Mode::Max => {
+                    ui.label("As duas FANs giram na velocidade máxima o tempo todo.");
+                    ui.weak("Bom para jogos e tarefas pesadas, com mais ruído.");
+                }
+                Mode::Manual => self.manual(ui, dragging),
+                Mode::Curve => self.curve(ui, status, curve_height, dragging),
             }
         });
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, status: &Status, pending: bool) {
-        let mut dragging = false;
-
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Modo").strong());
-            for (mode, label) in [
-                (Mode::Auto, "Auto"),
-                (Mode::Max, "Máximo"),
-                (Mode::Manual, "Manual"),
-                (Mode::Curve, "Curva"),
-            ] {
-                ui.selectable_value(&mut self.draft.mode, mode, label);
-            }
-        });
-
-        match self.draft.mode {
-            Mode::Manual => {
-                for fan in [CPU, GPU] {
-                    let slider = egui::Slider::new(&mut self.draft.manual[fan], MIN_DUTY..=100)
-                        .suffix("%")
-                        .text(NAMES[fan]);
-                    let response = ui.add(slider);
-                    dragging |= response.dragged();
-                }
-            }
-            Mode::Curve => {
-                ui.horizontal(|ui| {
-                    for fan in [CPU, GPU] {
-                        ui.selectable_value(&mut self.curve_fan, fan, NAMES[fan]);
-                    }
-                    ui.weak("arraste os pontos");
-                    if ui.button("Restaurar padrão").clicked() {
-                        self.draft.curves[self.curve_fan] =
-                            Config::default().curves[self.curve_fan].clone();
-                    }
-                });
-                let fan = self.curve_fan;
-                widgets::curve_editor(
-                    ui,
-                    &mut self.draft.curves[fan],
-                    &mut self.dragged,
-                    status.sample.temp[fan],
-                );
-                dragging |= self.dragged.is_some();
-            }
-            Mode::Auto => {
-                ui.weak("O firmware do notebook controla as FANs.");
-            }
-            Mode::Max => {
-                ui.weak("As duas FANs na velocidade máxima.");
-            }
+    fn manual(&mut self, ui: &mut egui::Ui, dragging: &mut bool) {
+        ui.add_space(4.0);
+        for fan in [CPU, GPU] {
+            ui.horizontal(|ui| {
+                widgets::dot_label(ui, COLORS[fan], RichText::new(NAMES[fan]).strong());
+                ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(120.0);
+                let slider = egui::Slider::new(&mut self.draft.manual[fan], MIN_DUTY..=100)
+                    .suffix("%")
+                    .handle_shape(egui::style::HandleShape::Circle);
+                *dragging |= ui.add(slider).dragged();
+            });
         }
+        ui.add_space(4.0);
+        ui.weak(
+            "Velocidade fixa em porcentagem. Se a temperatura passar do limite seguro, \
+             as FANs vão ao máximo sozinhas.",
+        );
+    }
 
+    fn curve(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: &Status,
+        height: Option<f32>,
+        dragging: &mut bool,
+    ) {
+        let fan = self.curve_fan;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Perfil de energia").strong());
-            for profile in &status.profiles {
-                let selected = *profile == status.profile;
-                if ui
-                    .selectable_label(selected, profile_label(profile))
-                    .clicked()
-                    && !selected
-                {
-                    let _ = self.commands.send(Request::SetProfile(profile.clone()));
+            for other in [CPU, GPU] {
+                let text = RichText::new(NAMES[other]).color(if other == fan {
+                    Color32::WHITE
+                } else {
+                    WEAK
+                });
+                if ui.selectable_label(other == fan, text).clicked() {
+                    self.curve_fan = other;
                 }
             }
+            if let Some(temp) = status.sample.temp[fan] {
+                let duty = duty_at(&self.draft.curves[fan], temp);
+                ui.label(RichText::new(format!("agora {temp} °C, alvo {duty}%")).color(WEAK));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("Restaurar padrão").clicked() {
+                    self.draft.curves[fan] = Config::default().curves[fan].clone();
+                }
+            });
         });
-        ui.checkbox(&mut self.draft.cool_boost, "CoolBoost");
+        let hint = "Arraste os pontos. A velocidade nunca cai quando a temperatura sobe.";
+        let height = height.unwrap_or(ui.available_height() - 26.0).max(150.0);
+        widgets::curve_editor(
+            ui,
+            &mut self.draft.curves[fan],
+            &mut self.dragged,
+            status.sample.temp[fan],
+            COLORS[fan],
+            height,
+        );
+        *dragging |= self.dragged.is_some();
+        ui.weak(hint);
+    }
 
-        // Envia quando o usuário solta o controle, não a cada pixel arrastado.
+    fn energy(&mut self, ui: &mut egui::Ui, status: &Status) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            theme::title(ui, "Perfil de energia");
+            if status.profiles.is_empty() {
+                ui.weak("Este sistema não oferece perfis de energia.");
+            } else {
+                let items: Vec<(&str, &str)> = status
+                    .profiles
+                    .iter()
+                    .map(|p| (profile_label(p), ""))
+                    .collect();
+                let selected = status.profiles.iter().position(|p| *p == status.profile);
+                if let Some(i) = widgets::segmented(ui, &items, selected, 34.0)
+                    && Some(i) != selected
+                {
+                    let _ = self
+                        .commands
+                        .send(Request::SetProfile(status.profiles[i].clone()));
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                widgets::toggle(ui, &mut self.draft.cool_boost);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.strong("CoolBoost");
+                    ui.weak("Reforço de ventilação do firmware: resfria mais, com mais ruído.");
+                });
+            });
+        });
+    }
+
+    /// Envia quando o usuário solta o controle, não a cada pixel arrastado.
+    fn sync(&mut self, status: &Status, pending: bool, dragging: bool) {
         if !dragging {
             self.draft.sanitize();
             let current = if pending { &self.sent } else { &status.config };
@@ -188,6 +349,127 @@ impl App {
             }
         }
         self.dragging = dragging;
+    }
+}
+
+fn header(ui: &mut egui::Ui, shared: &Shared, pending: bool) {
+    ui.horizontal(|ui| {
+        widgets::logo(ui, 30.0);
+        ui.label(RichText::new("NitroFan").size(20.0).strong());
+        ui.weak("Controle das FANs");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let (color, text) = match (&shared.status, &shared.error) {
+                (Some(_), _) => (theme::COOL, "Conectado"),
+                (None, Some(_)) => (ACCENT, "Sem conexão"),
+                (None, None) => (theme::WARM, "Conectando"),
+            };
+            widgets::dot_label(ui, color, RichText::new(text).color(WEAK));
+            if pending {
+                ui.add(egui::Spinner::new().size(14.0));
+                ui.weak("Aplicando");
+            }
+        });
+    });
+}
+
+/// Tela de espera enquanto o serviço não responde.
+fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 2.0 - 110.0).max(16.0));
+        theme::card().show(ui, |ui| {
+            ui.set_max_width(480.0);
+            ui.vertical_centered(|ui| {
+                widgets::logo(ui, 56.0);
+                ui.add_space(6.0);
+                let Some(error) = error else {
+                    ui.label(RichText::new("Conectando ao serviço").size(18.0).strong());
+                    ui.spinner();
+                    return;
+                };
+                ui.label(
+                    RichText::new("Sem conexão com o serviço")
+                        .size(18.0)
+                        .strong(),
+                );
+                ui.label(RichText::new(error).color(WEAK).small());
+                ui.add_space(4.0);
+                ui.label("O NitroFan precisa do serviço nitrofand rodando como root. Confira com:");
+                ui.code("systemctl status nitrofand");
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("tentando de novo a cada poucos segundos");
+                });
+            });
+        });
+    });
+}
+
+/// Avisos que precisam de atenção, acima de todo o resto.
+fn alerts(ui: &mut egui::Ui, shared: &Shared, status: &Status) {
+    let mut any = false;
+    if status.overheat {
+        theme::banner(
+            ui,
+            theme::HOT,
+            "Proteção de temperatura ativa.",
+            "As FANs estão no máximo até a temperatura baixar.",
+        );
+        any = true;
+    }
+    for error in [&status.error, &shared.error].into_iter().flatten() {
+        theme::banner(ui, theme::WARM, "Atenção:", error);
+        any = true;
+    }
+    if any {
+        ui.add_space(GAP - ui.spacing().item_spacing.y);
+    }
+}
+
+/// Bloco com o gráfico do histórico e os valores atuais no título.
+fn chart(ui: &mut egui::Ui, shared: &Shared, status: &Status, metric: Metric, height: Option<f32>) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if height.is_none() {
+            ui.set_min_height(ui.available_height());
+        }
+        ui.horizontal(|ui| {
+            let title = match metric {
+                Metric::Temp => "Histórico de temperatura",
+                Metric::Rpm => "Histórico de velocidade",
+            };
+            theme::title(ui, title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                for fan in [GPU, CPU] {
+                    let value = match metric {
+                        Metric::Temp => {
+                            status.sample.temp[fan].map_or("--".into(), |t| format!("{t} °C"))
+                        }
+                        Metric::Rpm => format!("{} RPM", status.sample.rpm[fan]),
+                    };
+                    let text = RichText::new(format!("{} {value}", NAMES[fan])).strong();
+                    widgets::dot_label(ui, COLORS[fan], text);
+                }
+            });
+        });
+        let height = height.unwrap_or(ui.available_height()).max(120.0);
+        widgets::history(ui, &shared.history, metric, height);
+    });
+}
+
+/// O que cada FAN deve fazer agora, mostrado embaixo do medidor.
+fn target(status: &Status, fan: usize) -> String {
+    let config = &status.config;
+    if status.overheat {
+        return "máximo, proteção".into();
+    }
+    match config.mode {
+        Mode::Auto => "automático".into(),
+        Mode::Max => "alvo 100%".into(),
+        Mode::Manual => format!("alvo {}%", config.manual[fan]),
+        Mode::Curve => status.sample.temp[fan].map_or(String::new(), |t| {
+            format!("alvo {}%", duty_at(&config.curves[fan], t))
+        }),
     }
 }
 

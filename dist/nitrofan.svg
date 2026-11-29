@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>NitroFan</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a2d34"/>
+      <stop offset="1" stop-color="#121317"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff5a5f"/>
+      <stop offset="1" stop-color="#c8202b"/>
+    </linearGradient>
+    <path id="blade" d="M61 52 C58 38 66 24 84 21 C96 24 101 34 100 44 C88 40 76 44 70 55 Z"/>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)"/>
+  <circle cx="64" cy="64" r="49" fill="none" stroke="url(#ring)" stroke-width="10"/>
+  <g fill="#f4f5f7">
+    <use href="#blade"/>
+    <use href="#blade" transform="rotate(90 64 64)"/>
+    <use href="#blade" transform="rotate(180 64 64)"/>
+    <use href="#blade" transform="rotate(270 64 64)"/>
+  </g>
+  <circle cx="64" cy="64" r="12" fill="#e8323c"/>
+  <circle cx="64" cy="64" r="4.5" fill="#121317"/>
+</svg>

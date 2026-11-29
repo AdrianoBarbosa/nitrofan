@@ -1,0 +1,198 @@
+//! Ícone na bandeja. Roda num processo próprio (`nitrofan --tray`), porque no
+//! Wayland a janela não pode ser escondida e reaberta.
+
+use crate::client;
+use ksni::{
+    Tray,
+    blocking::TrayMethods,
+    menu::{MenuItem, RadioGroup, RadioItem, StandardItem},
+};
+use nitrofan_common::{CPU, GPU, Mode, Request, Status, TICK_SECS};
+use std::{
+    fs::File,
+    path::PathBuf,
+    process::{Child, Command},
+    sync::mpsc,
+    time::Duration,
+};
+
+const MODES: [(Mode, &str); 4] = [
+    (Mode::Auto, "Auto"),
+    (Mode::Max, "Máximo"),
+    (Mode::Manual, "Manual"),
+    (Mode::Curve, "Curva"),
+];
+
+enum Action {
+    Open,
+    SetMode(Mode),
+    Quit,
+}
+
+struct Icon {
+    status: Option<Status>,
+    actions: mpsc::Sender<Action>,
+}
+
+impl Icon {
+    fn send(&self, action: Action) {
+        let _ = self.actions.send(action);
+    }
+}
+
+impl Tray for Icon {
+    fn id(&self) -> String {
+        "nitrofan".into()
+    }
+
+    fn title(&self) -> String {
+        "NitroFan".into()
+    }
+
+    fn icon_name(&self) -> String {
+        "nitrofan".into()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.send(Action::Open);
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        let description = match &self.status {
+            Some(status) => [(CPU, "CPU"), (GPU, "GPU")]
+                .map(|(fan, name)| {
+                    let temp = status.sample.temp[fan].map_or("--".into(), |t| t.to_string());
+                    format!("{name}: {temp} °C, {} RPM", status.sample.rpm[fan])
+                })
+                .join("\n"),
+            None => "Sem conexão com o serviço".into(),
+        };
+        ksni::ToolTip {
+            title: "NitroFan".into(),
+            description,
+            ..Default::default()
+        }
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let mode = self.status.as_ref().map(|status| status.config.mode);
+        let selected = MODES
+            .iter()
+            .position(|&(m, _)| Some(m) == mode)
+            .unwrap_or(0);
+        vec![
+            StandardItem {
+                label: "Abrir NitroFan".into(),
+                activate: Box::new(|icon: &mut Self| icon.send(Action::Open)),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            RadioGroup {
+                selected,
+                select: Box::new(|icon: &mut Self, i| icon.send(Action::SetMode(MODES[i].0))),
+                options: MODES
+                    .iter()
+                    .map(|&(_, label)| RadioItem {
+                        label: label.into(),
+                        enabled: mode.is_some(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Fechar ícone".into(),
+                activate: Box::new(|icon: &mut Self| icon.send(Action::Quit)),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+/// Garante um único ícone por sessão. A trava vale enquanto o arquivo viver.
+fn lock() -> Option<File> {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
+    let file = File::create(PathBuf::from(dir).join("nitrofan-tray.lock")).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
+pub fn run() {
+    let Some(_lock) = lock() else {
+        eprintln!("o ícone do NitroFan já está na bandeja");
+        return;
+    };
+    let (actions, inbox) = mpsc::channel();
+    let icon = Icon {
+        status: None,
+        actions,
+    };
+    // No login o painel pode demorar; o ícone aparece quando ele subir.
+    let handle = match icon.assume_sni_available(true).spawn() {
+        Ok(handle) => handle,
+        Err(e) => {
+            eprintln!("não foi possível criar o ícone na bandeja: {e}");
+            return;
+        }
+    };
+
+    let mut connection = None;
+    let mut window: Option<Child> = None;
+    let mut status: Option<Status> = None;
+    loop {
+        let mut request = Request::Get { history: false };
+        match inbox.recv_timeout(Duration::from_secs(TICK_SECS)) {
+            Ok(Action::Open) => {
+                // Não abre uma segunda janela.
+                let open = window
+                    .as_mut()
+                    .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+                if !open {
+                    window = std::env::current_exe()
+                        .and_then(|exe| Command::new(exe).spawn())
+                        .map_err(|e| eprintln!("não foi possível abrir a janela: {e}"))
+                        .ok();
+                }
+            }
+            Ok(Action::SetMode(mode)) => {
+                if let Some(status) = &status {
+                    let mut config = status.config.clone();
+                    config.mode = mode;
+                    request = Request::SetConfig(config);
+                }
+            }
+            Ok(Action::Quit) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        // Recolhe a janela já fechada.
+        if let Some(child) = &mut window {
+            let _ = child.try_wait();
+        }
+
+        // Atualiza a configuração antes de mudar o modo, para não sobrescrever
+        // o que foi ajustado na janela desde a última leitura.
+        if let Request::SetConfig(config) = &mut request
+            && let Ok(Ok(now)) = client::exchange(&mut connection, &Request::Get { history: false })
+        {
+            let mode = config.mode;
+            *config = now.config;
+            config.mode = mode;
+        }
+        status = match client::exchange(&mut connection, &request) {
+            Ok(Ok(status)) => Some(status),
+            Ok(Err(_)) => status,
+            Err(_) => {
+                connection = None;
+                None
+            }
+        };
+        let latest = status.clone();
+        if handle.update(move |icon| icon.status = latest).is_none() {
+            break;
+        }
+    }
+    handle.shutdown().wait();
+}

@@ -5,15 +5,16 @@ Controle das FANs do Acer Nitro AN515-57 no Linux, no estilo do NitroSense.
 - Modos Auto, Máximo, Manual e Curva (pontos arrastáveis, uma curva para CPU e outra para GPU)
 - Gráficos de temperatura e RPM dos últimos 10 minutos
 - Perfis de energia e CoolBoost
+- Ícone na bandeja com temperaturas e troca rápida de modo, iniciado no login
 
 ## Partes
 
 | Pasta | Conteúdo |
 |---|---|
 | `daemon/` | `nitrofand`, serviço root que lê os sensores e controla as FANs |
-| `gui/` | `nitrofan`, a janela (egui) |
+| `gui/` | `nitrofan`, a janela (egui); `nitrofan --tray`, o ícone na bandeja |
 | `common/` | Protocolo do socket e lógica das curvas |
-| `dist/` | Unit do systemd e atalho do menu |
+| `dist/` | Unit do systemd, atalhos e ícone |
 
 O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 `/run/nitrofan/sock` só é acessível a usuários do grupo `wheel`.
@@ -53,7 +54,8 @@ pkexec "$PWD/install.sh"              # instala e inicia o serviço
 pkexec "$PWD/install.sh" --uninstall  # remove
 ```
 
-Depois abra **NitroFan** pelo menu ou com `nitrofan`.
+Depois abra **NitroFan** pelo menu ou com `nitrofan`. O ícone da bandeja aparece
+no próximo login, ou na hora com `nitrofan --tray &`.
 
 ## Desenvolvimento
 

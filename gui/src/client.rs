@@ -80,7 +80,7 @@ fn run(shared: &Mutex<Shared>, commands: &mpsc::Receiver<Request>, ctx: &eframe:
     }
 }
 
-fn exchange(
+pub fn exchange(
     connection: &mut Option<BufReader<UnixStream>>,
     request: &Request,
 ) -> io::Result<Reply> {
