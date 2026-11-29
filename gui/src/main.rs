@@ -219,7 +219,7 @@ impl App {
             theme::title(ui, "Modo das FANs");
             let items = MODES.map(|(_, title, subtitle)| (title, subtitle));
             let selected = MODES.iter().position(|m| m.0 == self.draft.mode);
-            if let Some(i) = widgets::segmented(ui, &items, selected, 52.0) {
+            if let Some(i) = widgets::segmented(ui, "mode", &items, selected, 52.0) {
                 self.draft.mode = MODES[i].0;
             }
             ui.add_space(4.0);
@@ -317,7 +317,7 @@ impl App {
                     .map(|p| (profile_label(p), ""))
                     .collect();
                 let selected = status.profiles.iter().position(|p| *p == status.profile);
-                if let Some(i) = widgets::segmented(ui, &items, selected, 34.0)
+                if let Some(i) = widgets::segmented(ui, "profile", &items, selected, 34.0)
                     && Some(i) != selected
                 {
                     let _ = self
@@ -486,3 +486,6 @@ fn profile_label(profile: &str) -> &str {
         other => other,
     }
 }
+
+#[cfg(test)]
+mod ui_tests;

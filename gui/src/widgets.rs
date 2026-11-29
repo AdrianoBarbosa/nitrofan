@@ -125,6 +125,7 @@ pub fn gauge(
 /// Botões lado a lado com título e subtítulo. Devolve o índice clicado.
 pub fn segmented(
     ui: &mut egui::Ui,
+    group: &str,
     items: &[(&str, &str)],
     selected: Option<usize>,
     height: f32,
@@ -139,7 +140,9 @@ pub fn segmented(
             rect.min + vec2(i as f32 * (each + gap), 0.0),
             vec2(each, height),
         );
-        let id = ui.scope_id().with(("segment", i));
+        // Cada grupo precisa de um nome: com IDs iguais, o clique num grupo
+        // acionava o botão de mesma posição no outro.
+        let id = egui::Id::unique(("segment", group, i));
         let response = ui.interact(cell, id, Sense::click());
         let active = selected == Some(i);
         let fill = if active {
