@@ -1,0 +1,24 @@
+[Unit]
+Description=NitroFan, controle das FANs do Acer Nitro
+
+[Service]
+ExecStart=/usr/local/bin/nitrofand
+# Usuários do grupo wheel podem usar o socket
+Group=wheel
+UMask=0007
+RuntimeDirectory=nitrofan
+RuntimeDirectoryMode=0750
+StateDirectory=nitrofan
+Restart=on-failure
+RestartSec=5
+# Garante o modo automático mesmo se o serviço morrer
+ExecStopPost=/bin/sh -c 'for f in /sys/devices/platform/acer-wmi/hwmon/hwmon*/pwm[12]_enable; do echo 2 > "$f"; done'
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/sys/devices /sys/firmware/acpi
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

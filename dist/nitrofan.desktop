@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=NitroFan
+Comment=Controle das FANs do Acer Nitro
+Exec=nitrofan
+Icon=sensors-fan
+Categories=System;Settings;
+StartupWMClass=nitrofan
