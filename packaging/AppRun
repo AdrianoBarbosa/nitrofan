@@ -1,0 +1,52 @@
+#!/bin/sh
+# Ponto de entrada do AppImage.
+set -eu
+HERE=$(dirname "$(readlink -f "$0")")
+PAYLOAD=$HERE/usr/share/nitrofan
+
+# O root não consegue ler a montagem do AppImage, então copia antes de elevar.
+as_root() {
+    tmp=$(mktemp -d)
+    cp -r "$PAYLOAD/." "$tmp"
+    status=0
+    pkexec "$tmp/install.sh" "$@" || status=$?
+    rm -rf "$tmp"
+    return "$status"
+}
+
+ask() {
+    question="O NitroFan não está instalado. Instalar agora o serviço e, se faltar, o driver? Será pedida a senha de administrador."
+    if command -v kdialog >/dev/null; then
+        kdialog --title NitroFan --yesno "$question"
+    elif command -v zenity >/dev/null; then
+        zenity --question --title=NitroFan --text="$question"
+    else
+        echo "Serviço não instalado. Execute este AppImage com --install." >&2
+        return 1
+    fi
+}
+
+has_pwm() {
+    ls /sys/devices/platform/acer-wmi/hwmon/*/pwm1_enable >/dev/null 2>&1
+}
+
+case "${1:-}" in
+--install-driver)
+    shift
+    exec "$PAYLOAD/install-driver.sh" "$@"
+    ;;
+--install)
+    as_root
+    has_pwm || echo "Falta o driver. Execute este AppImage com --install-driver." >&2
+    ;;
+--uninstall)
+    as_root --uninstall
+    ;;
+*)
+    if [ ! -e /etc/systemd/system/nitrofand.service ] && ask; then
+        { has_pwm || "$PAYLOAD/install-driver.sh"; } && as_root ||
+            echo "A instalação não foi concluída." >&2
+    fi
+    exec "$PAYLOAD/target/release/nitrofan" "$@"
+    ;;
+esac
