@@ -10,6 +10,8 @@ Veja os [modelos suportados](#modelos-suportados).
 - Gráficos de temperatura e RPM dos últimos 10 minutos
 - Perfis de energia e CoolBoost
 - Ícone na bandeja com temperaturas e troca rápida de modo, iniciado no login
+- Temas escuro, claro ou o do sistema
+- Ação configurável para a tecla N (NitroSense)
 
 ## Partes
 
@@ -22,6 +24,20 @@ Veja os [modelos suportados](#modelos-suportados).
 
 O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 `/run/nitrofan/sock` só é acessível a usuários do grupo `wheel`.
+
+## Tecla N (NitroSense)
+
+Nas configurações, escolha o que ela faz: abrir o NitroFan (padrão), trocar o
+modo das FANs, trocar o perfil de energia ou nada. Abrir a janela depende do
+ícone da bandeja estar rodando.
+
+Funciona onde a tecla chega como tecla comum do teclado (scancode `0xf5`),
+confirmado no AN515-57. Em modelos onde o próprio driver trata a tecla, ela
+segue trocando o perfil de energia e a configuração não tem efeito.
+
+Para isso o serviço, que roda como root, lê o teclado interno. Ele compara cada
+evento com o código dessa tecla e descarta o resto, sem guardar nem enviar nada
+(veja `daemon/src/key.rs`).
 
 ## Segurança
 
@@ -68,7 +84,22 @@ instala via DKMS, que recompila o módulo a cada kernel novo. Foi usado apenas e
 Arch Linux. Se uma atualização quebrar a compilação, o serviço não sobe e o
 firmware segue controlando as FANs.
 
-## Instalar o app
+## Instalar pelo AppImage
+
+Baixe o AppImage da
+[página de releases](https://github.com/AdrianoBarbosa/nitrofan/releases) e:
+
+```sh
+chmod +x NitroFan-*-x86_64.AppImage
+./NitroFan-*-x86_64.AppImage --install-driver  # módulo de kernel
+./NitroFan-*-x86_64.AppImage --install    # serviço, app, menu e bandeja
+./NitroFan-*-x86_64.AppImage --uninstall  # remove
+```
+
+Precisa de systemd, polkit (`pkexec`), um usuário no grupo `wheel` e glibc 2.35
+ou mais nova. O driver é um módulo de kernel e não vai dentro do AppImage.
+
+## Instalar pelo código
 
 ```sh
 cargo build --release
@@ -84,6 +115,7 @@ no próximo login, ou na hora com `nitrofan --tray &`.
 ```sh
 cargo test
 cargo clippy --all-targets
+packaging/build-appimage.sh   # gera o AppImage (usa Docker)
 journalctl -u nitrofand -f
 ```
 

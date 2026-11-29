@@ -8,6 +8,8 @@ struct Window {
     app: App,
     commands: mpsc::Receiver<Request>,
     status: Status,
+    /// Desenha a janela inteira (cabeçalho e configurações) e não só o painel.
+    full: bool,
 }
 
 fn find(shapes: &[ClippedShape], label: &str) -> Option<Pos2> {
@@ -41,13 +43,25 @@ impl Window {
             sent_count: 0,
             curve_fan: CPU,
             dragged: None,
+            appearance: Appearance::new(Choice::System, None),
+            settings_open: false,
         };
         Self {
             ctx,
             app,
             commands,
             status,
+            full: false,
         }
+    }
+
+    /// A janela inteira com as configurações abertas.
+    fn with_settings(has_key: bool) -> Self {
+        let mut window = Self::new();
+        window.status.has_key = has_key;
+        window.app.settings_open = true;
+        window.full = true;
+        window
     }
 
     fn frame(&mut self, events: Vec<Event>) -> Vec<ClippedShape> {
@@ -56,10 +70,18 @@ impl Window {
             events,
             ..RawInput::default()
         };
-        let (app, status) = (&mut self.app, &self.status);
+        let (app, status, full) = (&mut self.app, &self.status, self.full);
+        let shared = Shared {
+            status: Some(status.clone()),
+            ..Shared::default()
+        };
         let mut output = self.ctx.run_ui(input, |ui| {
-            let mut dragging = false;
-            app.dashboard(ui, &Shared::default(), status, &mut dragging);
+            if full {
+                app.show(ui, &shared);
+            } else {
+                let mut dragging = false;
+                app.dashboard(ui, &shared, status, &mut dragging);
+            }
         });
         output.textures_delta.clear();
         output.shapes
@@ -69,6 +91,10 @@ impl Window {
     fn click(&mut self, label: &str) -> Vec<Request> {
         self.frame(Vec::new());
         let at = find(&self.frame(Vec::new()), label).expect(label);
+        self.click_at(at)
+    }
+
+    fn click_at(&mut self, at: Pos2) -> Vec<Request> {
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
@@ -78,8 +104,14 @@ impl Window {
         self.frame(vec![Event::PointerMoved(at)]);
         self.frame(vec![button(true)]);
         self.frame(vec![button(false)]);
-        let status = self.status.clone();
-        self.app.sync(&status, false, false);
+        if self.full {
+            // A janela inteira já chama sync() sozinha; um quadro a mais
+            // mostra se algum pedido se repete.
+            self.frame(Vec::new());
+        } else {
+            let status = self.status.clone();
+            self.app.sync(&status, false, false);
+        }
         self.commands.try_iter().collect()
     }
 }
@@ -183,4 +215,98 @@ fn curve_point_can_be_dragged() {
         "{} pontos, {sent:?}",
         dots.len()
     );
+}
+
+#[test]
+fn gear_opens_and_closes_the_settings() {
+    let mut window = Window::new();
+    window.full = true;
+    window.frame(Vec::new());
+    window.frame(Vec::new());
+    let gear = window
+        .ctx
+        .read_response(egui::Id::unique(GEAR))
+        .expect("engrenagem")
+        .rect
+        .center();
+    assert!(window.click_at(gear).is_empty());
+    assert!(window.app.settings_open);
+    window.frame(Vec::new());
+    assert!(find(&window.frame(Vec::new()), "Configurações").is_some());
+    assert!(window.click_at(gear).is_empty());
+    assert!(!window.app.settings_open);
+}
+
+#[test]
+fn theme_button_changes_only_the_theme() {
+    for (label, choice, theme) in [
+        ("Escuro", Choice::Dark, egui::Theme::Dark),
+        ("Claro", Choice::Light, egui::Theme::Light),
+    ] {
+        let mut window = Window::with_settings(true);
+        let sent = window.click(label);
+        assert!(sent.is_empty(), "{label}: {sent:?}");
+        assert_eq!(window.app.appearance.choice(), choice, "{label}");
+        assert_eq!(window.ctx.theme(), theme, "{label}");
+        assert_eq!(window.app.draft, window.status.config, "{label}");
+        assert!(window.app.settings_open, "{label}");
+    }
+    // De volta ao sistema, que sem resposta do portal fica escuro.
+    let mut window = Window::with_settings(true);
+    window.app.appearance = Appearance::new(Choice::Light, None);
+    let sent = window.click("Sistema");
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(window.app.appearance.choice(), Choice::System);
+    assert_eq!(window.ctx.theme(), egui::Theme::Dark);
+}
+
+#[test]
+fn key_action_changes_only_the_key_action() {
+    for (label, action) in [
+        ("Trocar o modo das FANs", KeyAction::CycleMode),
+        ("Trocar o perfil de energia", KeyAction::CycleProfile),
+        ("Não fazer nada", KeyAction::Nothing),
+    ] {
+        let mut window = Window::with_settings(true);
+        let expected = Config {
+            key_action: action,
+            ..window.status.config.clone()
+        };
+        let sent = window.click(label);
+        assert!(
+            matches!(&sent[..], [Request::SetConfig(c)] if *c == expected),
+            "{label}: {sent:?}"
+        );
+        assert_eq!(window.app.appearance.choice(), Choice::System, "{label}");
+    }
+}
+
+#[test]
+fn current_key_action_sends_nothing() {
+    let sent = Window::with_settings(true).click("Abrir o NitroFan");
+    assert!(sent.is_empty(), "{sent:?}");
+}
+
+#[test]
+fn key_setting_needs_the_key() {
+    let mut window = Window::with_settings(false);
+    window.frame(Vec::new());
+    let shapes = window.frame(Vec::new());
+    assert!(find(&shapes, "Claro").is_some());
+    assert!(find(&shapes, "TECLA N").is_none());
+    assert!(find(&shapes, "Abrir o NitroFan").is_none());
+}
+
+#[test]
+fn light_theme_still_drives_the_mode_buttons() {
+    let mut window = Window::new();
+    window.app.appearance = Appearance::new(Choice::Light, None);
+    window.full = true;
+    let sent = window.click("Manual");
+    assert!(
+        matches!(&sent[..], [Request::SetConfig(c)] if c.mode == Mode::Manual
+            && c.key_action == KeyAction::OpenApp),
+        "{sent:?}"
+    );
+    assert_eq!(window.ctx.theme(), egui::Theme::Light);
 }

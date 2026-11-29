@@ -1,19 +1,25 @@
 //! Janela no estilo NitroSense.
 
+mod appearance;
 mod client;
 mod theme;
 mod tray;
 mod widgets;
 
+use appearance::{Appearance, Choice};
 use client::Shared;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, UiBuilder, vec2};
-use nitrofan_common::{CPU, Config, GPU, MIN_DUTY, Mode, Request, Status, duty_at};
+use nitrofan_common::{CPU, Config, GPU, KeyAction, MIN_DUTY, Mode, Request, Status, duty_at};
 use std::sync::{Arc, Mutex, mpsc};
-use theme::{ACCENT, CPU_COLOR, GPU_COLOR, WEAK};
-use widgets::Metric;
+use widgets::{Icon, Metric};
 
 const NAMES: [&str; 2] = ["CPU", "GPU"];
-const COLORS: [Color32; 2] = [CPU_COLOR, GPU_COLOR];
+const KEY_ACTIONS: [(KeyAction, &str); 4] = [
+    (KeyAction::OpenApp, "Abrir o NitroFan"),
+    (KeyAction::CycleMode, "Trocar o modo das FANs"),
+    (KeyAction::CycleProfile, "Trocar o perfil de energia"),
+    (KeyAction::Nothing, "Não fazer nada"),
+];
 const MODES: [(Mode, &str, &str); 4] = [
     (Mode::Auto, "Auto", "Firmware decide"),
     (Mode::Max, "Máximo", "100% sempre"),
@@ -54,53 +60,23 @@ struct App {
     sent_count: u64,
     curve_fan: usize,
     dragged: Option<usize>,
+    appearance: Appearance,
+    settings_open: bool,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let shared = self.shared.clone();
         let shared = shared.lock().unwrap();
-        // Há comandos sem resposta: o valor da tela ainda é o mais novo.
-        let pending = self.sent_count > shared.done;
-
-        egui::Panel::top("header")
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(18, 19, 23))
-                    .inner_margin(egui::Margin::symmetric(16, 10))
-                    .stroke(egui::Stroke::new(1.0, theme::CARD_STROKE)),
-            )
-            .show(ui, |ui| header(ui, &shared, pending));
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(14))
-            .show(ui, |ui| {
-                let Some(status) = &shared.status else {
-                    placeholder(ui, shared.error.as_deref());
-                    return;
-                };
-                if !self.dragging && !pending {
-                    self.draft = status.config.clone();
-                }
-                alerts(ui, &shared, status);
-
-                let mut dragging = false;
-                let size = ui.available_size();
-                if size.x >= 920.0 && size.y >= 560.0 {
-                    self.dashboard(ui, &shared, status, &mut dragging);
-                } else {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| self.stacked(ui, &shared, status, &mut dragging));
-                }
-                self.sync(status, pending, dragging);
-            });
+        self.show(ui, &shared);
     }
 }
 
 impl App {
     fn new(ctx: &egui::Context) -> Self {
         theme::apply(ctx);
+        let appearance = Appearance::load(ctx);
+        appearance.apply(ctx);
         let (shared, commands) = client::spawn(ctx.clone());
         Self {
             shared,
@@ -111,6 +87,133 @@ impl App {
             sent_count: 0,
             curve_fan: CPU,
             dragged: None,
+            appearance,
+            settings_open: false,
+        }
+    }
+
+    /// A janela inteira: cabeçalho, configurações e o painel principal.
+    fn show(&mut self, ui: &mut egui::Ui, shared: &Shared) {
+        self.appearance.apply(ui.ctx());
+        // Há comandos sem resposta: o valor da tela ainda é o mais novo.
+        let pending = self.sent_count > shared.done;
+        // Antes de tudo, para as edições feitas nas configurações também
+        // chegarem ao sync() no fim do quadro.
+        if let Some(status) = &shared.status
+            && !self.dragging
+            && !pending
+        {
+            self.draft = status.config.clone();
+        }
+
+        let p = theme::palette(ui);
+        egui::Panel::top("header")
+            .frame(
+                egui::Frame::new()
+                    .fill(p.header)
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .stroke(egui::Stroke::new(1.0, p.card_stroke)),
+            )
+            .show(ui, |ui| {
+                if header(ui, shared, pending, self.settings_open) {
+                    self.settings_open = !self.settings_open;
+                }
+            });
+        self.settings(ui.ctx(), shared.status.as_ref());
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg).inner_margin(14))
+            .show(ui, |ui| {
+                let Some(status) = &shared.status else {
+                    placeholder(ui, shared.error.as_deref());
+                    return;
+                };
+                alerts(ui, shared, status);
+
+                let mut dragging = false;
+                let size = ui.available_size();
+                if size.x >= 920.0 && size.y >= 560.0 {
+                    self.dashboard(ui, shared, status, &mut dragging);
+                } else {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink(false)
+                        .show(ui, |ui| self.stacked(ui, shared, status, &mut dragging));
+                }
+                self.sync(status, pending, dragging);
+            });
+    }
+
+    /// Janela de configurações, aberta pela engrenagem do cabeçalho.
+    fn settings(&mut self, ctx: &egui::Context, status: Option<&Status>) {
+        if !self.settings_open {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.settings_open = false;
+            return;
+        }
+        let p = theme::of(ctx.theme() == egui::Theme::Dark);
+        let mut close = false;
+        egui::Window::new("Configurações")
+            .id(egui::Id::unique("settings-window"))
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(egui::Align2::RIGHT_TOP, [-14.0, 62.0])
+            .fixed_size([380.0, 0.0])
+            .frame(
+                egui::Frame::window(&ctx.global_style())
+                    .fill(p.card)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Configurações").size(17.0).strong());
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let id = egui::Id::unique("settings-close");
+                        close =
+                            widgets::icon_button(ui, id, Icon::Close, false, "Fechar").clicked();
+                    });
+                });
+                ui.add_space(2.0);
+
+                theme::title(ui, "Tema");
+                let items = Choice::ALL.map(|(_, label)| (label, ""));
+                let selected = Choice::ALL
+                    .iter()
+                    .position(|(c, _)| *c == self.appearance.choice());
+                if let Some(i) = widgets::segmented(ui, "theme", &items, selected, 34.0) {
+                    self.appearance.set(Choice::ALL[i].0);
+                }
+                if self.appearance.choice() == Choice::System {
+                    let now = if self.appearance.system_dark() {
+                        "escuro"
+                    } else {
+                        "claro"
+                    };
+                    ui.weak(format!("Segue o tema do sistema, agora {now}."));
+                }
+
+                if !status.is_some_and(|s| s.has_key) {
+                    return;
+                }
+                ui.add_space(8.0);
+                theme::title(ui, "Tecla N");
+                let items = KEY_ACTIONS.map(|(_, label)| label);
+                let selected = KEY_ACTIONS
+                    .iter()
+                    .position(|(a, _)| *a == self.draft.key_action);
+                if let Some(i) = widgets::option_list(ui, "key-action", &items, selected) {
+                    self.draft.key_action = KEY_ACTIONS[i].0;
+                }
+                ui.weak(
+                    "\"Abrir\" precisa do ícone da bandeja rodando. Em alguns modelos a \
+                     tecla é tratada pelo driver e esta opção não tem efeito.",
+                );
+            });
+        if close {
+            self.settings_open = false;
         }
     }
 
@@ -183,7 +286,7 @@ impl App {
     }
 
     fn gauges(&self, ui: &mut egui::Ui, status: &Status, height: f32) {
-        theme::card().show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::title(ui, "Temperatura e FANs");
             ui.columns(2, |columns| {
@@ -191,7 +294,7 @@ impl App {
                     widgets::gauge(
                         ui,
                         NAMES[fan],
-                        COLORS[fan],
+                        theme::palette(ui).fan(fan),
                         status.sample.temp[fan],
                         status.sample.rpm[fan],
                         &target(status, fan),
@@ -211,7 +314,7 @@ impl App {
         curve_height: Option<f32>,
         dragging: &mut bool,
     ) {
-        theme::card().show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if curve_height.is_none() {
                 ui.set_min_height(ui.available_height());
@@ -246,7 +349,8 @@ impl App {
         ui.add_space(4.0);
         for fan in [CPU, GPU] {
             ui.horizontal(|ui| {
-                widgets::dot_label(ui, COLORS[fan], RichText::new(NAMES[fan]).strong());
+                let color = theme::palette(ui).fan(fan);
+                widgets::dot_label(ui, color, RichText::new(NAMES[fan]).strong());
                 ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(120.0);
                 let slider = egui::Slider::new(&mut self.draft.manual[fan], MIN_DUTY..=100)
                     .suffix("%")
@@ -269,12 +373,13 @@ impl App {
         dragging: &mut bool,
     ) {
         let fan = self.curve_fan;
+        let p = theme::palette(ui);
         ui.horizontal(|ui| {
             for other in [CPU, GPU] {
                 let text = RichText::new(NAMES[other]).color(if other == fan {
                     Color32::WHITE
                 } else {
-                    WEAK
+                    p.weak
                 });
                 if ui.selectable_label(other == fan, text).clicked() {
                     self.curve_fan = other;
@@ -282,7 +387,7 @@ impl App {
             }
             if let Some(temp) = status.sample.temp[fan] {
                 let duty = duty_at(&self.draft.curves[fan], temp);
-                ui.label(RichText::new(format!("agora {temp} °C, alvo {duty}%")).color(WEAK));
+                ui.label(RichText::new(format!("agora {temp} °C, alvo {duty}%")).color(p.weak));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Restaurar padrão").clicked() {
@@ -297,7 +402,7 @@ impl App {
             &mut self.draft.curves[fan],
             &mut self.dragged,
             status.sample.temp[fan],
-            COLORS[fan],
+            p.fan(fan),
             height,
         );
         *dragging |= self.dragged.is_some();
@@ -305,7 +410,7 @@ impl App {
     }
 
     fn energy(&mut self, ui: &mut egui::Ui, status: &Status) {
-        theme::card().show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
             theme::title(ui, "Perfil de energia");
             if status.profiles.is_empty() {
@@ -355,31 +460,42 @@ impl App {
     }
 }
 
-fn header(ui: &mut egui::Ui, shared: &Shared, pending: bool) {
+/// Id da engrenagem do cabeçalho, também usado pelos testes.
+const GEAR: &str = "settings-gear";
+
+/// Devolve `true` quando a engrenagem foi clicada.
+fn header(ui: &mut egui::Ui, shared: &Shared, pending: bool, settings_open: bool) -> bool {
+    let p = theme::palette(ui);
+    let mut gear = false;
     ui.horizontal(|ui| {
         widgets::logo(ui, 30.0);
         ui.label(RichText::new("NitroFan").size(20.0).strong());
         ui.weak("Controle das FANs");
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let id = egui::Id::unique(GEAR);
+            gear =
+                widgets::icon_button(ui, id, Icon::Gear, settings_open, "Configurações").clicked();
+            ui.add_space(4.0);
             let (color, text) = match (&shared.status, &shared.error) {
-                (Some(_), _) => (theme::COOL, "Conectado"),
-                (None, Some(_)) => (ACCENT, "Sem conexão"),
-                (None, None) => (theme::WARM, "Conectando"),
+                (Some(_), _) => (p.cool, "Conectado"),
+                (None, Some(_)) => (p.accent, "Sem conexão"),
+                (None, None) => (p.warm, "Conectando"),
             };
-            widgets::dot_label(ui, color, RichText::new(text).color(WEAK));
+            widgets::dot_label(ui, color, RichText::new(text).color(p.weak));
             if pending {
                 ui.add(egui::Spinner::new().size(14.0));
                 ui.weak("Aplicando");
             }
         });
     });
+    gear
 }
 
 /// Tela de espera enquanto o serviço não responde.
 fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 2.0 - 110.0).max(16.0));
-        theme::card().show(ui, |ui| {
+        theme::card(ui).show(ui, |ui| {
             ui.set_max_width(480.0);
             ui.vertical_centered(|ui| {
                 widgets::logo(ui, 56.0);
@@ -394,7 +510,7 @@ fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
                         .size(18.0)
                         .strong(),
                 );
-                ui.label(RichText::new(error).color(WEAK).small());
+                ui.label(RichText::new(error).color(theme::palette(ui).weak).small());
                 ui.add_space(4.0);
                 ui.label("O NitroFan precisa do serviço nitrofand rodando como root. Confira com:");
                 ui.code("systemctl status nitrofand");
@@ -410,18 +526,19 @@ fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
 
 /// Avisos que precisam de atenção, acima de todo o resto.
 fn alerts(ui: &mut egui::Ui, shared: &Shared, status: &Status) {
+    let p = theme::palette(ui);
     let mut any = false;
     if status.overheat {
         theme::banner(
             ui,
-            theme::HOT,
+            p.hot,
             "Proteção de temperatura ativa.",
             "As FANs estão no máximo até a temperatura baixar.",
         );
         any = true;
     }
     for error in [&status.error, &shared.error].into_iter().flatten() {
-        theme::banner(ui, theme::WARM, "Atenção:", error);
+        theme::banner(ui, p.warm, "Atenção:", error);
         any = true;
     }
     if any {
@@ -431,7 +548,7 @@ fn alerts(ui: &mut egui::Ui, shared: &Shared, status: &Status) {
 
 /// Bloco com o gráfico do histórico e os valores atuais no título.
 fn chart(ui: &mut egui::Ui, shared: &Shared, status: &Status, metric: Metric, height: Option<f32>) {
-    theme::card().show(ui, |ui| {
+    theme::card(ui).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if height.is_none() {
             ui.set_min_height(ui.available_height());
@@ -451,7 +568,8 @@ fn chart(ui: &mut egui::Ui, shared: &Shared, status: &Status, metric: Metric, he
                         Metric::Rpm => format!("{} RPM", status.sample.rpm[fan]),
                     };
                     let text = RichText::new(format!("{} {value}", NAMES[fan])).strong();
-                    widgets::dot_label(ui, COLORS[fan], text);
+                    let color = theme::palette(ui).fan(fan);
+                    widgets::dot_label(ui, color, text);
                 }
             });
         });

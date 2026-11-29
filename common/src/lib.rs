@@ -23,6 +23,17 @@ pub enum Mode {
     Curve,
 }
 
+/// O que a tecla N (a do NitroSense) faz.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyAction {
+    /// Abre a janela; quem abre é o ícone da bandeja.
+    #[default]
+    OpenApp,
+    CycleMode,
+    CycleProfile,
+    Nothing,
+}
+
 /// Pontos `(temperatura °C, velocidade %)`.
 pub type Curve = Vec<(u8, u8)>;
 
@@ -33,6 +44,7 @@ pub struct Config {
     pub manual: [u8; 2],
     pub curves: [Curve; 2],
     pub cool_boost: bool,
+    pub key_action: KeyAction,
 }
 
 impl Default for Config {
@@ -43,6 +55,7 @@ impl Default for Config {
             manual: [50, 50],
             curves: [curve.clone(), curve],
             cool_boost: false,
+            key_action: KeyAction::OpenApp,
         }
     }
 }
@@ -106,6 +119,10 @@ pub struct Status {
     pub overheat: bool,
     /// Só alguns modelos têm CoolBoost.
     pub has_cool_boost: bool,
+    /// O serviço está escutando o teclado em busca da tecla N.
+    pub has_key: bool,
+    /// Quantas vezes a tecla N pediu para abrir a janela.
+    pub open_requests: u64,
     pub error: Option<String>,
     /// Preenchido apenas quando pedido.
     pub history: Vec<Sample>,
@@ -114,9 +131,15 @@ pub struct Status {
 /// Cada pedido é uma linha JSON, e a resposta é sempre um `Reply`.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    Get { history: bool },
+    Get {
+        history: bool,
+    },
     SetConfig(Config),
     SetProfile(String),
+    /// Responde quando `open_requests` passar de `seen`, ou após alguns segundos.
+    WaitKey {
+        seen: u64,
+    },
 }
 
 pub type Reply = Result<Status, String>;

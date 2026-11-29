@@ -1,6 +1,6 @@
 //! Medidores, controles segmentados, editor de curva e gráficos.
 
-use crate::theme::{self, ACCENT, CPU_COLOR, GPU_COLOR, HOT, TEXT, TRACK, WEAK};
+use crate::theme::{self, Palette};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke,
     StrokeKind, vec2,
@@ -16,11 +16,13 @@ use std::{collections::VecDeque, f32::consts::PI, ops::RangeInclusive};
 const RPM_TOP: f64 = 6500.0;
 
 /// Mistura a escala de temperatura: verde, âmbar e vermelho.
-fn temp_gradient(temp: f32) -> Color32 {
+fn temp_gradient(p: &Palette, temp: f32) -> Color32 {
     if temp < 60.0 {
-        theme::COOL.lerp_to_gamma(theme::WARM, ((temp - 45.0) / 15.0).clamp(0.0, 1.0))
+        p.cool
+            .lerp_to_gamma(p.warm, ((temp - 45.0) / 15.0).clamp(0.0, 1.0))
     } else {
-        theme::WARM.lerp_to_gamma(HOT, ((temp - 70.0) / 15.0).clamp(0.0, 1.0))
+        p.warm
+            .lerp_to_gamma(p.hot, ((temp - 70.0) / 15.0).clamp(0.0, 1.0))
     }
 }
 
@@ -34,6 +36,7 @@ pub fn gauge(
     target: &str,
     height: f32,
 ) {
+    let p = theme::palette(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect);
     // O arco de 270 graus ocupa 1 + sen(45°) raios na vertical.
@@ -55,13 +58,13 @@ pub fn gauge(
     let thick = (radius * 0.14).clamp(7.0, 13.0);
 
     // Trilho e marcas a cada 10 °C.
-    arc(radius, 0.0, 1.0, Stroke::new(thick, TRACK));
+    arc(radius, 0.0, 1.0, Stroke::new(thick, p.track));
     for i in 0..=10 {
         let fraction = i as f32 / 10.0;
         let (inner, outer) = (radius + thick / 2.0 + 3.0, radius + thick / 2.0 + 7.0);
         painter.line_segment(
             [point(inner, fraction), point(outer, fraction)],
-            Stroke::new(1.5, TRACK.gamma_multiply(1.6)),
+            Stroke::new(1.5, p.tick),
         );
     }
     if let Some(temp) = temp {
@@ -75,15 +78,20 @@ pub fn gauge(
                 radius,
                 from,
                 to,
-                Stroke::new(thick, temp_gradient(from * 100.0)),
+                Stroke::new(thick, temp_gradient(p, from * 100.0)),
             );
         }
-        painter.circle_filled(point(radius, filled), thick * 0.62, Color32::WHITE);
+        painter.circle(
+            point(radius, filled),
+            thick * 0.62,
+            Color32::WHITE,
+            Stroke::new(1.0, p.knob_stroke),
+        );
     }
 
     let inner = radius - thick - 6.0;
     let rpm_fraction = (f64::from(rpm) / RPM_TOP).clamp(0.0, 1.0) as f32;
-    arc(inner, 0.0, 1.0, Stroke::new(3.0, TRACK));
+    arc(inner, 0.0, 1.0, Stroke::new(3.0, p.track));
     if rpm_fraction > 0.0 {
         arc(inner, 0.0, rpm_fraction, Stroke::new(3.0, color));
     }
@@ -98,10 +106,10 @@ pub fn gauge(
         );
     };
     let big = (radius * 0.44).clamp(20.0, 40.0);
-    text(center - vec2(0.0, radius * 0.42), name.into(), 13.0, WEAK);
+    text(center - vec2(0.0, radius * 0.42), name.into(), 13.0, p.weak);
     match temp {
-        Some(temp) => text(center, format!("{temp}°C"), big, TEXT),
-        None => text(center, "--".into(), big, WEAK),
+        Some(temp) => text(center, format!("{temp}°C"), big, p.text),
+        None => text(center, "--".into(), big, p.weak),
     }
     text(
         center + vec2(0.0, radius * 0.38),
@@ -118,7 +126,7 @@ pub fn gauge(
         point(radius, 0.0).lerp(point(radius, 1.0), 0.5),
         footer.into(),
         12.0,
-        WEAK,
+        p.weak,
     );
 }
 
@@ -130,6 +138,7 @@ pub fn segmented(
     selected: Option<usize>,
     height: f32,
 ) -> Option<usize> {
+    let p = theme::palette(ui);
     let gap = 6.0;
     let width = ui.available_width();
     let each = (width - gap * (items.len() as f32 - 1.0)) / items.len() as f32;
@@ -146,26 +155,26 @@ pub fn segmented(
         let response = ui.interact(cell, id, Sense::click());
         let active = selected == Some(i);
         let fill = if active {
-            ACCENT
+            p.accent
         } else if response.hovered() {
-            Color32::from_rgb(44, 48, 56)
+            p.segment_hover
         } else {
-            Color32::from_rgb(30, 33, 38)
+            p.segment
         };
         let painter = ui.painter();
         painter.rect(
             cell,
             CornerRadius::same(7),
             fill,
-            Stroke::new(1.0, if active { ACCENT } else { theme::CARD_STROKE }),
+            Stroke::new(1.0, if active { p.accent } else { p.card_stroke }),
             StrokeKind::Inside,
         );
         let sub_color = if active {
             Color32::from_white_alpha(200)
         } else {
-            WEAK
+            p.weak
         };
-        let title_color = if active { Color32::WHITE } else { TEXT };
+        let title_color = if active { Color32::WHITE } else { p.text };
         if subtitle.is_empty() {
             painter.text(
                 cell.center(),
@@ -197,6 +206,112 @@ pub fn segmented(
     clicked
 }
 
+/// Lista de opções uma embaixo da outra, com bolinha de seleção. Devolve o
+/// índice clicado. Como em `segmented`, cada grupo tem o seu nome.
+pub fn option_list(
+    ui: &mut egui::Ui,
+    group: &str,
+    items: &[&str],
+    selected: Option<usize>,
+) -> Option<usize> {
+    let p = theme::palette(ui);
+    let mut clicked = None;
+    for (i, title) in items.iter().enumerate() {
+        let (cell, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+        let id = egui::Id::unique(("option", group, i));
+        let response = ui.interact(cell, id, Sense::click());
+        let active = selected == Some(i);
+        let fill = if active {
+            p.accent.gamma_multiply(0.14)
+        } else if response.hovered() {
+            p.segment_hover
+        } else {
+            p.segment
+        };
+        let painter = ui.painter();
+        painter.rect(
+            cell,
+            CornerRadius::same(7),
+            fill,
+            Stroke::new(1.0, if active { p.accent } else { p.card_stroke }),
+            StrokeKind::Inside,
+        );
+        let dot = Pos2::new(cell.left() + 18.0, cell.center().y);
+        painter.circle_stroke(
+            dot,
+            7.0,
+            Stroke::new(1.5, if active { p.accent } else { p.weak }),
+        );
+        if active {
+            painter.circle_filled(dot, 3.5, p.accent);
+        }
+        painter.text(
+            Pos2::new(cell.left() + 36.0, cell.center().y),
+            Align2::LEFT_CENTER,
+            *title,
+            FontId::proportional(14.0),
+            p.text,
+        );
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
+}
+
+/// Desenho de um botão de ícone.
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Gear,
+    Close,
+}
+
+/// Botão quadrado só com ícone, com dica ao passar o mouse.
+pub fn icon_button(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    icon: Icon,
+    active: bool,
+    hint: &str,
+) -> egui::Response {
+    let p = theme::palette(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+    let response = ui.interact(rect, id, Sense::click());
+    let painter = ui.painter();
+    if active || response.hovered() {
+        painter.rect_filled(rect, CornerRadius::same(7), p.segment_hover);
+    }
+    let color = if active || response.hovered() {
+        p.text
+    } else {
+        p.weak
+    };
+    let c = rect.center();
+    match icon {
+        Icon::Gear => {
+            for k in 0..8 {
+                let (sin, cos) = (k as f32 * PI / 4.0).sin_cos();
+                painter.line_segment([c, c + vec2(cos, sin) * 8.5], Stroke::new(3.2, color));
+            }
+            painter.circle_filled(c, 6.0, color);
+            let hole = if active || response.hovered() {
+                p.segment_hover
+            } else {
+                p.header
+            };
+            painter.circle_filled(c, 2.6, hole);
+        }
+        Icon::Close => {
+            let d = 5.0;
+            painter.line_segment([c - vec2(d, d), c + vec2(d, d)], Stroke::new(1.8, color));
+            painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], Stroke::new(1.8, color));
+        }
+    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint)
+}
+
 /// Interruptor liga/desliga.
 pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let size = vec2(44.0, 24.0);
@@ -206,7 +321,8 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         response.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
-    let fill = Color32::from_rgb(52, 56, 64).lerp_to_gamma(ACCENT, t);
+    let p = theme::palette(ui);
+    let fill = p.toggle_off.lerp_to_gamma(p.accent, t);
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(12), fill);
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
@@ -241,6 +357,7 @@ pub fn logo(ui: &mut egui::Ui, size: f32) {
     ];
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     let painter = ui.painter();
+    let accent = theme::palette(ui).accent;
     let s = size / 128.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * s;
     painter.rect_filled(
@@ -248,7 +365,7 @@ pub fn logo(ui: &mut egui::Ui, size: f32) {
         CornerRadius::same((28.0 * s) as u8),
         Color32::from_rgb(30, 32, 37),
     );
-    painter.circle_stroke(at(64.0, 64.0), 49.0 * s, Stroke::new(10.0 * s, ACCENT));
+    painter.circle_stroke(at(64.0, 64.0), 49.0 * s, Stroke::new(10.0 * s, accent));
 
     let mut outline = Vec::new();
     for curve in BLADE[..].windows(4).step_by(3) {
@@ -275,7 +392,7 @@ pub fn logo(ui: &mut egui::Ui, size: f32) {
         }
         painter.add(mesh);
     }
-    painter.circle_filled(at(64.0, 64.0), 12.0 * s, ACCENT);
+    painter.circle_filled(at(64.0, 64.0), 12.0 * s, accent);
     painter.circle_filled(at(64.0, 64.0), 4.5 * s, Color32::from_rgb(18, 19, 23));
 }
 
@@ -288,6 +405,7 @@ pub fn curve_editor(
     color: Color32,
     height: f32,
 ) {
+    let p = theme::palette(ui);
     let line: Vec<[f64; 2]> = (20..=100u8)
         .map(|t| [f64::from(t), f64::from(duty_at(curve, t))])
         .collect();
@@ -330,7 +448,7 @@ pub fn curve_editor(
             plot.span(
                 Span::new("", 0.0..=f64::from(MIN_DUTY))
                     .axis(Axis::Y)
-                    .fill(Color32::from_white_alpha(6))
+                    .fill(p.shade)
                     .border_width(0.0),
             );
             plot.line(
@@ -348,20 +466,16 @@ pub fn curve_editor(
             plot.points(
                 Points::new("centro", PlotPoints::from(dots))
                     .radius(3.5)
-                    .color(theme::CARD),
+                    .color(p.card),
             );
             if let Some(temp) = temp {
                 let now = [f64::from(temp), f64::from(duty_at(curve, temp))];
                 plot.vline(
                     VLine::new("agora", now[0])
-                        .color(Color32::from_white_alpha(120))
+                        .color(p.marker)
                         .style(LineStyle::dashed_dense()),
                 );
-                plot.points(
-                    Points::new("atual", vec![now])
-                        .radius(5.0)
-                        .color(Color32::WHITE),
-                );
+                plot.points(Points::new("atual", vec![now]).radius(5.0).color(p.now));
             }
 
             let response = plot.response();
@@ -412,6 +526,7 @@ pub enum Metric {
 
 /// Gráfico dos últimos minutos de uma grandeza, com CPU e GPU.
 pub fn history(ui: &mut egui::Ui, samples: &VecDeque<Sample>, metric: Metric, height: f32) {
+    let p = theme::palette(ui);
     let window = (HISTORY as u64 * TICK_SECS) as f64 / 60.0;
     let (id, top): (&str, f64) = match metric {
         Metric::Temp => ("history-temp", 100.0),
@@ -465,11 +580,11 @@ pub fn history(ui: &mut egui::Ui, samples: &VecDeque<Sample>, metric: Metric, he
                 plot.span(
                     Span::new("", 80.0..=100.0)
                         .axis(Axis::Y)
-                        .fill(HOT.gamma_multiply(0.07))
+                        .fill(p.hot.gamma_multiply(0.07))
                         .border_width(0.0),
                 );
             }
-            for (fan, name, color) in [(CPU, "CPU", CPU_COLOR), (GPU, "GPU", GPU_COLOR)] {
+            for (fan, name, color) in [(CPU, "CPU", p.fan(CPU)), (GPU, "GPU", p.fan(GPU))] {
                 let points: Vec<[f64; 2]> = samples
                     .iter()
                     .rev()

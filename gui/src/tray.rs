@@ -13,6 +13,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command},
     sync::mpsc,
+    thread,
     time::Duration,
 };
 
@@ -112,6 +113,45 @@ impl Tray for Icon {
     }
 }
 
+/// Depois de uma reinstalação o caminho do processo atual deixa de existir.
+fn executable() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| "nitrofan".into())
+}
+
+/// Pede a abertura da janela quando o serviço avisa que a tecla N foi apertada.
+fn watch_key(actions: mpsc::Sender<Action>) {
+    thread::spawn(move || {
+        let mut connection = None;
+        let mut seen = None;
+        loop {
+            // Sem um valor conhecido, o serviço responde na hora.
+            let request = Request::WaitKey {
+                seen: seen.unwrap_or(u64::MAX),
+            };
+            match client::exchange(&mut connection, &request) {
+                Ok(Ok(status)) => {
+                    // Um valor menor significa que o serviço reiniciou.
+                    if seen.is_some_and(|last| status.open_requests > last)
+                        && actions.send(Action::Open).is_err()
+                    {
+                        return;
+                    }
+                    seen = Some(status.open_requests);
+                }
+                // Serviço parado ou antigo: tenta de novo sem pressa.
+                _ => {
+                    connection = None;
+                    seen = None;
+                    thread::sleep(Duration::from_secs(TICK_SECS));
+                }
+            }
+        }
+    });
+}
+
 /// Garante um único ícone por sessão. A trava vale enquanto o arquivo viver.
 fn lock() -> Option<File> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
@@ -126,6 +166,7 @@ pub fn run() {
         return;
     };
     let (actions, inbox) = mpsc::channel();
+    watch_key(actions.clone());
     let icon = Icon {
         status: None,
         actions,
@@ -151,8 +192,8 @@ pub fn run() {
                     .as_mut()
                     .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
                 if !open {
-                    window = std::env::current_exe()
-                        .and_then(|exe| Command::new(exe).spawn())
+                    window = Command::new(executable())
+                        .spawn()
                         .map_err(|e| eprintln!("não foi possível abrir a janela: {e}"))
                         .ok();
                 }
