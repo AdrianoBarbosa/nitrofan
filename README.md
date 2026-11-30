@@ -29,7 +29,10 @@ O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 
 Nas configurações, escolha o que ela faz: abrir o NitroFan (padrão), trocar o
 modo das FANs, trocar o perfil de energia ou nada. Abrir a janela depende do
-ícone da bandeja estar rodando.
+ícone da bandeja estar rodando. Se você sair dele pelo menu, abrir o NitroFan o
+liga de novo.
+
+Só uma janela fica aberta: abrir outra vez chama a que já existe.
 
 Funciona onde a tecla chega como tecla comum do teclado (scancode `0xf5`),
 confirmado no AN515-57. Em modelos onde o próprio driver trata a tecla, ela

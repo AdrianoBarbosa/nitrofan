@@ -1,16 +1,16 @@
 //! Ícone na bandeja. Roda num processo próprio (`nitrofan --tray`), porque no
 //! Wayland a janela não pode ser escondida e reaberta.
 
-use crate::client;
+use crate::{client, instance};
 use ksni::{
     Tray,
     blocking::TrayMethods,
     menu::{MenuItem, RadioGroup, RadioItem, StandardItem},
 };
-use nitrofan_common::{CPU, GPU, Mode, Request, Status, TICK_SECS};
+use nitrofan_common::{CPU, GPU, KeyAction, Mode, Request, Status, TICK_SECS};
 use std::{
-    fs::File,
-    path::PathBuf,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
     process::{Child, Command},
     sync::mpsc,
     thread,
@@ -23,6 +23,8 @@ const MODES: [(Mode, &str); 4] = [
     (Mode::Manual, "Manual"),
     (Mode::Curve, "Curva"),
 ];
+
+const INSTALLED: &str = "/usr/local/bin/nitrofan";
 
 enum Action {
     Open,
@@ -81,6 +83,16 @@ impl Tray for Icon {
             .iter()
             .position(|&(m, _)| Some(m) == mode)
             .unwrap_or(0);
+        // Só neste caso a tecla N depende do ícone; as outras ações são do serviço.
+        let opens_by_key = self
+            .status
+            .as_ref()
+            .is_some_and(|status| status.has_key && status.config.key_action == KeyAction::OpenApp);
+        let quit = if opens_by_key {
+            "Sair (a tecla N deixa de abrir)"
+        } else {
+            "Sair"
+        };
         vec![
             StandardItem {
                 label: "Abrir NitroFan".into(),
@@ -104,12 +116,34 @@ impl Tray for Icon {
             .into(),
             MenuItem::Separator,
             StandardItem {
-                label: "Fechar ícone".into(),
+                label: quit.into(),
                 activate: Box::new(|icon: &mut Self| icon.send(Action::Quit)),
                 ..Default::default()
             }
             .into(),
         ]
+    }
+}
+
+/// Religa o ícone quando a janela abre. Se já houver um, a trava encerra o novo.
+///
+/// Usa só o binário instalado: o de dentro do AppImage some junto com a montagem.
+pub fn start() {
+    if !Path::new(INSTALLED).exists() {
+        return;
+    }
+    // Numa unit própria, para o ícone não ser encerrado junto com a janela.
+    let started = Command::new("systemd-run")
+        .args(["--user", "--collect", "--quiet", INSTALLED, "--tray"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !started
+        && let Err(e) = Command::new(INSTALLED)
+            .arg("--tray")
+            .process_group(0)
+            .spawn()
+    {
+        eprintln!("não foi possível ligar o ícone na bandeja: {e}");
     }
 }
 
@@ -152,16 +186,8 @@ fn watch_key(actions: mpsc::Sender<Action>) {
     });
 }
 
-/// Garante um único ícone por sessão. A trava vale enquanto o arquivo viver.
-fn lock() -> Option<File> {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")?;
-    let file = File::create(PathBuf::from(dir).join("nitrofan-tray.lock")).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
-}
-
 pub fn run() {
-    let Some(_lock) = lock() else {
+    let Some(_lock) = instance::lock("nitrofan-tray.lock") else {
         eprintln!("o ícone do NitroFan já está na bandeja");
         return;
     };

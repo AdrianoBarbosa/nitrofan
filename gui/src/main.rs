@@ -2,6 +2,7 @@
 
 mod appearance;
 mod client;
+mod instance;
 mod theme;
 mod tray;
 mod widgets;
@@ -34,6 +35,11 @@ fn main() -> eframe::Result {
         tray::run();
         return Ok(());
     }
+    tray::start();
+    let Some(window) = instance::window() else {
+        eprintln!("o NitroFan já está aberto");
+        return Ok(());
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("nitrofan")
@@ -45,7 +51,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "NitroFan",
         options,
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            window.listen(cc.egui_ctx.clone());
+            Ok(Box::new(App::new(&cc.egui_ctx)))
+        }),
     )
 }
 
