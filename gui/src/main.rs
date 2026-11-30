@@ -1,6 +1,7 @@
 //! Janela no estilo NitroSense.
 
 mod appearance;
+mod autostart;
 mod client;
 mod instance;
 mod theme;
@@ -8,6 +9,7 @@ mod tray;
 mod widgets;
 
 use appearance::{Appearance, Choice};
+use autostart::Autostart;
 use client::Shared;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, UiBuilder, vec2};
 use nitrofan_common::{CPU, Config, GPU, KeyAction, MIN_DUTY, Mode, Request, Status, duty_at};
@@ -45,7 +47,7 @@ fn main() -> eframe::Result {
             .with_app_id("nitrofan")
             .with_title("NitroFan")
             .with_inner_size([1100.0, 760.0])
-            .with_min_inner_size([640.0, 480.0]),
+            .with_min_inner_size([640.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -71,6 +73,8 @@ struct App {
     dragged: Option<usize>,
     appearance: Appearance,
     settings_open: bool,
+    /// `None` quando o app não está instalado.
+    autostart: Option<Autostart>,
 }
 
 impl eframe::App for App {
@@ -98,6 +102,7 @@ impl App {
             dragged: None,
             appearance,
             settings_open: false,
+            autostart: Autostart::installed(),
         }
     }
 
@@ -202,6 +207,24 @@ impl App {
                         "claro"
                     };
                     ui.weak(format!("Segue o tema do sistema, agora {now}."));
+                }
+
+                if let Some(autostart) = &self.autostart {
+                    ui.add_space(8.0);
+                    theme::title(ui, "Inicialização");
+                    ui.horizontal(|ui| {
+                        let mut on = autostart.enabled();
+                        if widgets::toggle(ui, &mut on).changed()
+                            && let Err(e) = autostart.set(on)
+                        {
+                            eprintln!("nitrofan: não foi possível mudar a inicialização: {e}");
+                        }
+                        ui.strong("Iniciar com o sistema");
+                    });
+                    ui.weak(
+                        "Mostra o ícone na bandeja ao entrar na sessão. O controle das FANs \
+                         inicia com o computador de qualquer forma.",
+                    );
                 }
 
                 if !status.is_some_and(|s| s.has_key) {

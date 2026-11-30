@@ -45,6 +45,7 @@ impl Window {
             dragged: None,
             appearance: Appearance::new(Choice::System, None),
             settings_open: false,
+            autostart: None,
         };
         Self {
             ctx,
@@ -309,4 +310,38 @@ fn light_theme_still_drives_the_mode_buttons() {
         "{sent:?}"
     );
     assert_eq!(window.ctx.theme(), egui::Theme::Light);
+}
+
+#[test]
+fn autostart_toggle_turns_off_and_on() {
+    let dir = std::env::temp_dir().join(format!("nitrofan-ui-autostart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let system = dir.join("system.desktop");
+    std::fs::write(&system, "[Desktop Entry]\n").unwrap();
+    let user = dir.join("user.desktop");
+
+    let mut window = Window::with_settings(true);
+    window.app.autostart = Some(Autostart::new(system.clone(), user.clone()));
+    window.frame(Vec::new());
+    let shapes = window.frame(Vec::new());
+    let label = find(&shapes, "Iniciar com o sistema").expect("opção");
+    // O interruptor é o retângulo de 44x24 na linha do texto.
+    let toggle = shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            Shape::Rect(r)
+                if r.rect.size() == vec2(44.0, 24.0)
+                    && (r.rect.center().y - label.y).abs() < 8.0 =>
+            {
+                Some(r.rect.center())
+            }
+            _ => None,
+        })
+        .expect("interruptor");
+
+    assert!(window.click_at(toggle).is_empty());
+    assert!(!Autostart::new(system.clone(), user.clone()).enabled());
+    assert!(window.click_at(toggle).is_empty());
+    assert!(Autostart::new(system, user.clone()).enabled() && !user.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
