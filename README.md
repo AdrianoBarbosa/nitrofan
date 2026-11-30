@@ -1,4 +1,8 @@
-# NitroFan
+<p align="center">
+  <img src="dist/nitrofan.svg" width="128" alt="Ícone do NitroFan">
+</p>
+
+<h1 align="center">NitroFan</h1>
 
 Controle das FANs do Acer Nitro AN515-57 no Linux, no estilo do NitroSense.
 Veja os [modelos suportados](#modelos-suportados).
@@ -9,7 +13,7 @@ Veja os [modelos suportados](#modelos-suportados).
 - Modos Auto, Máximo, Manual e Curva (pontos arrastáveis, uma curva para CPU e outra para GPU)
 - Gráficos de temperatura e RPM dos últimos 10 minutos
 - Perfis de energia e CoolBoost
-- Ícone na bandeja com temperaturas e troca rápida de modo, iniciado no login
+- Ícone na bandeja com temperaturas e troca rápida de modo, que pode iniciar com o sistema
 - Temas escuro, claro ou o do sistema
 - Ação configurável para a tecla N (NitroSense)
 
