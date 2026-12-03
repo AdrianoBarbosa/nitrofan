@@ -27,10 +27,9 @@ install -Dm755 install.sh "$PAYLOAD/install.sh"
 install -Dm755 install-driver.sh "$PAYLOAD/install-driver.sh"
 install -Dm755 "$OUT/build/release/nitrofan" "$PAYLOAD/target/release/nitrofan"
 install -Dm755 "$OUT/build/release/nitrofand" "$PAYLOAD/target/release/nitrofand"
-for file in dist/*; do
-    install -Dm644 "$file" "$PAYLOAD/$file"
-done
-install -Dm644 dist/nitrofan.desktop "$APPDIR/nitrofan.desktop"
+install -Dm644 dist/nitrofand.service "$PAYLOAD/dist/nitrofand.service"
+# O atalho que o AppImage precisa ter; o do menu é escrito pelo próprio app.
+install -Dm644 packaging/nitrofan.desktop "$APPDIR/nitrofan.desktop"
 install -Dm644 dist/nitrofan.svg "$APPDIR/nitrofan.svg"
 ln -s nitrofan.svg "$APPDIR/.DirIcon"
 

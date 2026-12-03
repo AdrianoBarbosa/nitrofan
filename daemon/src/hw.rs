@@ -5,6 +5,7 @@ use nitrofan_common::Sample;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 const DEVICE: &str = "/sys/devices/platform/acer-wmi";
@@ -12,18 +13,55 @@ const COOL_BOOST: &str = "/sys/devices/platform/acer-wmi/nitro_sense/cool_boost"
 const PROFILE: &str = "/sys/firmware/acpi/platform_profile";
 const PROFILE_CHOICES: &str = "/sys/firmware/acpi/platform_profile_choices";
 
+/// No Linuwu-Sense, só uma em tantas reescritas periódicas é feita.
+const SENSE_REFRESH: u32 = 3;
+
+/// Como as FANs são controladas, conforme o driver carregado.
+enum Fans {
+    /// `acer-wmi-linuwu`: a interface padrão `pwm` do hwmon.
+    Pwm,
+    /// Linuwu-Sense: um arquivo `fan_speed` com `cpu,gpu` em porcentagem,
+    /// em que 0 é automático. O contador espaça as reescritas.
+    Sense(PathBuf, AtomicU32),
+}
+
 pub struct Hardware {
     hwmon: PathBuf,
+    fans: Fans,
 }
 
 impl Hardware {
     pub fn open() -> io::Result<Self> {
-        let hwmon = fs::read_dir(format!("{DEVICE}/hwmon"))?
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| path.join("pwm1_enable").exists())
-            .ok_or_else(|| io::Error::other("o driver acer-wmi não expõe o controle das FANs"))?;
-        Ok(Self { hwmon })
+        Self::at(Path::new(DEVICE))
+    }
+
+    fn at(device: &Path) -> io::Result<Self> {
+        let hwmon = |file: &str| {
+            fs::read_dir(device.join("hwmon"))
+                .ok()?
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|path| path.join(file).exists())
+        };
+        if let Some(hwmon) = hwmon("pwm1_enable") {
+            return Ok(Self {
+                hwmon,
+                fans: Fans::Pwm,
+            });
+        }
+        let speed = ["nitro_sense", "predator_sense"]
+            .map(|dir| device.join(dir).join("fan_speed"))
+            .into_iter()
+            .find(|path| path.exists());
+        match (speed, hwmon("fan1_input")) {
+            (Some(speed), Some(hwmon)) => Ok(Self {
+                hwmon,
+                fans: Fans::Sense(speed, AtomicU32::new(0)),
+            }),
+            _ => Err(io::Error::other(
+                "nenhum driver carregado expõe o controle das FANs",
+            )),
+        }
     }
 
     fn read(&self, name: &str) -> Option<i64> {
@@ -56,7 +94,21 @@ impl Hardware {
     /// Escreve só o que difere do estado atual. Com `refresh`, reescreve tudo,
     /// porque o firmware pode ignorar um valor ou voltar ao automático sozinho
     /// (por exemplo depois de suspender).
-    pub fn apply(&self, fan: usize, target: Target, refresh: bool) -> io::Result<()> {
+    pub fn apply(&self, targets: [Target; 2], refresh: bool) -> io::Result<()> {
+        match &self.fans {
+            Fans::Pwm => (0..2).try_for_each(|fan| self.apply_pwm(fan, targets[fan], refresh)),
+            Fans::Sense(speed, refreshes) => {
+                // O driver registra no log do kernel cada escrita.
+                let refresh = refresh
+                    && refreshes
+                        .fetch_add(1, Ordering::Relaxed)
+                        .is_multiple_of(SENSE_REFRESH);
+                apply_sense(speed, targets, refresh)
+            }
+        }
+    }
+
+    fn apply_pwm(&self, fan: usize, target: Target, refresh: bool) -> io::Result<()> {
         let n = fan + 1;
         let enable = format!("pwm{n}_enable");
         let (mode, duty) = match target {
@@ -113,5 +165,87 @@ impl Hardware {
             fs::write(COOL_BOOST, value)?;
         }
         Ok(())
+    }
+}
+
+fn apply_sense(speed: &Path, targets: [Target; 2], refresh: bool) -> io::Result<()> {
+    let [cpu, gpu] = targets.map(|target| match target {
+        Target::Auto => 0,
+        Target::Max => 100,
+        Target::Duty(percent) => percent,
+    });
+    let value = format!("{cpu},{gpu}");
+    let refresh = refresh && targets != [Target::Auto; 2];
+    if refresh || fs::read_to_string(speed)?.trim() != value {
+        fs::write(speed, &value)
+            .map_err(|e| io::Error::new(e.kind(), format!("fan_speed={value}: {e}")))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Um dispositivo falso, com os arquivos dados.
+    fn device(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nitrofan-hw-{name}-{}", std::process::id()));
+        for (file, text) in files {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn drives_the_pwm_interface() {
+        let dir = device(
+            "pwm",
+            &[
+                ("hwmon/hwmon1/pwm1_enable", "2"),
+                ("hwmon/hwmon1/pwm1", "0"),
+                ("hwmon/hwmon1/pwm2_enable", "2"),
+                ("hwmon/hwmon1/pwm2", "0"),
+            ],
+        );
+        let hardware = Hardware::at(&dir).unwrap();
+        hardware
+            .apply([Target::Duty(40), Target::Max], false)
+            .unwrap();
+        assert_eq!(hardware.read("pwm1_enable"), Some(1));
+        assert_eq!(hardware.read("pwm1"), Some(102));
+        assert_eq!(hardware.read("pwm2_enable"), Some(0));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn drives_the_linuwu_sense_interface() {
+        let dir = device(
+            "sense",
+            &[
+                ("hwmon/hwmon1/fan1_input", "2000"),
+                ("nitro_sense/fan_speed", "0,0\n"),
+            ],
+        );
+        let hardware = Hardware::at(&dir).unwrap();
+        let speed = dir.join("nitro_sense/fan_speed");
+        for (targets, value) in [
+            ([Target::Duty(40), Target::Duty(55)], "40,55"),
+            ([Target::Max; 2], "100,100"),
+            ([Target::Auto; 2], "0,0"),
+        ] {
+            hardware.apply(targets, false).unwrap();
+            assert_eq!(fs::read_to_string(&speed).unwrap(), value);
+        }
+        assert_eq!(hardware.sample().rpm[0], 2000);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn refuses_a_driver_without_fan_control() {
+        let dir = device("none", &[("hwmon/hwmon1/fan1_input", "2000")]);
+        assert!(Hardware::at(&dir).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

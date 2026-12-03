@@ -1,4 +1,4 @@
-//! Uma janela e um ícone por sessão.
+//! Uma janela por sessão.
 
 use eframe::egui::{Context, UserAttentionType, ViewportCommand};
 use std::{
@@ -12,22 +12,16 @@ fn runtime_file(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(name))
 }
 
-/// Trava exclusiva, que vale enquanto o arquivo viver.
-pub fn lock(name: &str) -> Option<File> {
-    let file = File::create(runtime_file(name)?).ok()?;
-    file.try_lock().ok()?;
-    Some(file)
-}
-
 /// O que a janela segura enquanto está aberta.
 pub struct Window {
+    /// A trava vale enquanto o arquivo viver.
     _lock: Option<File>,
     listener: Option<UnixListener>,
 }
 
 /// `None` quando já há uma janela aberta, que então é chamada para a frente.
 pub fn window() -> Option<Window> {
-    let (Some(_), Some(socket)) = (
+    let (Some(lock), Some(socket)) = (
         runtime_file("nitrofan-window.lock"),
         runtime_file("nitrofan-window.sock"),
     ) else {
@@ -37,10 +31,11 @@ pub fn window() -> Option<Window> {
             listener: None,
         });
     };
-    let Some(lock) = lock("nitrofan-window.lock") else {
+    let lock = File::create(lock).ok()?;
+    if lock.try_lock().is_err() {
         let _ = UnixStream::connect(socket);
         return None;
-    };
+    }
     // Sobra de uma janela anterior; só quem tem a trava mexe no socket.
     let _ = std::fs::remove_file(&socket);
     Some(Window {

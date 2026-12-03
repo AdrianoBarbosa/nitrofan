@@ -13,18 +13,47 @@ Veja os [modelos suportados](#modelos-suportados).
 - Modos Auto, Máximo, Manual e Curva (pontos arrastáveis, uma curva para CPU e outra para GPU)
 - Gráficos de temperatura e RPM dos últimos 10 minutos
 - Perfis de energia e CoolBoost
-- Ícone na bandeja com temperaturas e troca rápida de modo, que pode iniciar com o sistema
+- Tecla N (NitroSense) abre o app, sem nada rodando na bandeja, ou faz outra ação
+- Serviço e driver instalados, trocados e removidos pela própria interface
 - Temas escuro, claro ou o do sistema
-- Ação configurável para a tecla N (NitroSense)
+
+## Usar
+
+Baixe o AppImage da
+[página de releases](https://github.com/AdrianoBarbosa/nitrofan/releases) e abra:
+
+```sh
+chmod +x NitroFan-*-x86_64.AppImage
+./NitroFan-*-x86_64.AppImage
+```
+
+O AppImage é o próprio app, não precisa instalar. Na primeira vez, clique em
+**Configurar serviço e driver** (ou engrenagem, **Avançado**):
+
+1. Em **Driver**, escolha um [driver](#driver), se ainda não tiver.
+2. Em **Serviço**, clique em **Instalar serviço**.
+
+Só o serviço e o driver vão para o sistema, com a senha de administrador. Na sua
+conta ficam o atalho no menu e duas units do systemd para a tecla N. O app guarda
+o caminho do AppImage: se mover o arquivo, abra-o uma vez no lugar novo.
+
+Para atualizar, abra o AppImage novo e clique em **Reinstalar serviço**. Vindo da
+0.1.x, isso também remove o app antigo de `/usr/local/bin` e o ícone da bandeja.
+
+Pelo terminal: `--install`, `--uninstall` e
+`--install-driver [--driver linuwu|sense] [--check|--uninstall]`.
+
+Precisa de systemd, polkit (`pkexec`), um usuário no grupo `wheel` e glibc 2.35
+ou mais nova. O driver é um módulo de kernel e não vai dentro do AppImage.
 
 ## Partes
 
 | Pasta | Conteúdo |
 |---|---|
 | `daemon/` | `nitrofand`, serviço root que lê os sensores e controla as FANs |
-| `gui/` | `nitrofan`, a janela (egui); `nitrofan --tray`, o ícone na bandeja |
+| `gui/` | `nitrofan`, a janela (egui) |
 | `common/` | Protocolo do socket e lógica das curvas |
-| `dist/` | Unit do systemd, atalhos e ícone |
+| `dist/` | Unit do serviço e ícone |
 
 O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 `/run/nitrofan/sock` só é acessível a usuários do grupo `wheel`.
@@ -32,15 +61,14 @@ O serviço continua aplicando o modo escolhido com a janela fechada. O socket
 ## Tecla N (NitroSense)
 
 Nas configurações, escolha o que ela faz: abrir o NitroFan (padrão), trocar o
-modo das FANs, trocar o perfil de energia ou nada. Abrir a janela depende do
-ícone da bandeja estar rodando. Se você sair dele pelo menu, abrir o NitroFan o
-liga de novo.
-
-Só uma janela fica aberta: abrir outra vez chama a que já existe.
+modo das FANs, trocar o perfil de energia ou nada. Para abrir o app, o serviço
+grava em `/run/nitrofan/key`, e uma unit `nitrofan-key.path` do seu usuário
+percebe e abre a janela. Nada do NitroFan fica rodando na sua sessão.
 
 Funciona onde a tecla chega como tecla comum do teclado (scancode `0xf5`),
-confirmado no AN515-57. Em modelos onde o próprio driver trata a tecla, ela
-segue trocando o perfil de energia e a configuração não tem efeito.
+confirmado no AN515-57 com o acer-wmi-linuwu. Em modelos onde o próprio driver
+trata a tecla, ela segue trocando o perfil de energia e a configuração não tem
+efeito.
 
 Para isso o serviço, que roda como root, lê o teclado interno. Ele compara cada
 evento com o código dessa tecla e descarta o resto, sem guardar nem enviar nada
@@ -53,11 +81,37 @@ evento com o código dessa tecla e descarta o resto, sem guardar nem enviar nada
 - A velocidade mínima é 20%.
 - Se o serviço parar ou falhar ao controlar as FANs, elas voltam para o automático.
 
+## Driver
+
+O NitroFan precisa de um destes módulos de kernel (GPL) e de kernel 6.14 ou mais
+novo:
+
+| | [acer-wmi-linuwu](https://github.com/adityaruplaha/acer-wmi-linuwu) (padrão) | [Linuwu-Sense](https://github.com/0x7375646F/Linuwu-Sense) |
+|---|---|---|
+| Commit fixado | `e7227e0` (`7.3.0.1`) | `4483b6c` |
+| CoolBoost no AN515-57 | ✅ | ❌ |
+| Como convive com o `acer_wmi` | substitui | coloca em blacklist |
+| Situação aqui | testado no AN515-57 | compila no kernel 7.3.6, **não testado no hardware** |
+
+Troque pela tela **Avançado** ou pelo script:
+
+```sh
+./install-driver.sh --check                # só mostra a situação
+./install-driver.sh                        # acer-wmi-linuwu
+./install-driver.sh --driver sense         # Linuwu-Sense
+./install-driver.sh --uninstall            # volta ao driver original
+```
+
+O script instala as dependências que faltarem (pacman, apt ou dnf), compila via
+DKMS, que recompila a cada kernel novo, e só remove o driver atual depois de o
+novo compilar. Foi usado apenas em Arch Linux.
+
 ## Modelos suportados
 
-Lista tirada do código do [driver](#driver) no commit fixado: são os modelos em
-que ele expõe o controle das FANs (PWM). **Só o AN515-57 foi testado com o
-NitroFan**; os demais devem funcionar, mas ninguém confirmou.
+Com o acer-wmi-linuwu, no commit fixado, estes são os modelos em que o driver
+expõe o controle das FANs. **Só o AN515-57 foi testado com o NitroFan**. O
+Linuwu-Sense reconhece outros modelos; o script confere se o seu aparece no código
+dele.
 
 | Modelo | Controle das FANs | Perfis de energia | CoolBoost | Testado com o NitroFan |
 |---|:-:|:-:|:-:|:-:|
@@ -73,59 +127,17 @@ Para ver o nome do seu: `cat /sys/class/dmi/id/product_name`. Outros modelos que
 o driver reconhece sem PWM não funcionam com o NitroFan. Se testar um da lista,
 abra uma issue contando o resultado.
 
-## Driver
-
-O NitroFan depende do módulo de kernel
-[acer-wmi-linuwu](https://github.com/adityaruplaha/acer-wmi-linuwu) (GPL), que
-substitui o `acer_wmi` original. Precisa de kernel 6.14 ou mais novo.
-
-```sh
-./install-driver.sh --check      # só mostra a situação, sem mudar nada
-./install-driver.sh              # instala
-./install-driver.sh --uninstall  # volta ao driver original
-```
-
-O script confere o modelo, instala as dependências que faltarem (pacman, apt ou
-dnf), baixa o commit `e7227e0` (versão `7.3.0.1`, testada no kernel 7.3.6) e
-instala via DKMS, que recompila o módulo a cada kernel novo. Foi usado apenas em
-Arch Linux. Se uma atualização quebrar a compilação, o serviço não sobe e o
-firmware segue controlando as FANs.
-
-## Instalar pelo AppImage
-
-Baixe o AppImage da
-[página de releases](https://github.com/AdrianoBarbosa/nitrofan/releases) e:
-
-```sh
-chmod +x NitroFan-*-x86_64.AppImage
-./NitroFan-*-x86_64.AppImage --install-driver  # módulo de kernel
-./NitroFan-*-x86_64.AppImage --install    # serviço, app, menu e bandeja
-./NitroFan-*-x86_64.AppImage --uninstall  # remove
-```
-
-Precisa de systemd, polkit (`pkexec`), um usuário no grupo `wheel` e glibc 2.35
-ou mais nova. O driver é um módulo de kernel e não vai dentro do AppImage.
-
-## Instalar pelo código
+## Compilar pelo código
 
 ```sh
 cargo build --release
-pkexec "$PWD/install.sh"              # instala e inicia o serviço
-pkexec "$PWD/install.sh" --uninstall  # remove
-```
-
-Depois abra **NitroFan** pelo menu ou com `nitrofan`. O ícone da bandeja aparece
-no próximo login, ou na hora com `nitrofan --tray &`.
-
-## Desenvolvimento
-
-```sh
+./target/release/nitrofan   # instale o serviço pela tela Avançado
 cargo test
 cargo clippy --all-targets
-packaging/build-appimage.sh   # gera o AppImage (usa Docker)
+packaging/build-appimage.sh # gera o AppImage (usa Docker)
 journalctl -u nitrofand -f
 ```
 
 ## Licença
 
-[MIT](LICENSE). O driver é um projeto separado, sob GPL, e não é distribuído aqui.
+[MIT](LICENSE). Os drivers são projetos separados, sob GPL, e não são distribuídos aqui.

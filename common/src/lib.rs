@@ -3,6 +3,9 @@
 use serde::{Deserialize, Serialize};
 
 pub const SOCKET: &str = "/run/nitrofan/sock";
+/// O serviço grava aqui quando a tecla N pede a janela. Uma unit `path` do
+/// systemd do usuário observa o arquivo e abre o app.
+pub const KEY_FILE: &str = "/run/nitrofan/key";
 /// Intervalo entre leituras do serviço, em segundos.
 pub const TICK_SECS: u64 = 2;
 /// Amostras guardadas para os gráficos (10 minutos).
@@ -26,7 +29,7 @@ pub enum Mode {
 /// O que a tecla N (a do NitroSense) faz.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyAction {
-    /// Abre a janela; quem abre é o ícone da bandeja.
+    /// Abre a janela, pela unit do usuário que observa [`KEY_FILE`].
     #[default]
     OpenApp,
     CycleMode,
@@ -121,8 +124,9 @@ pub struct Status {
     pub has_cool_boost: bool,
     /// O serviço está escutando o teclado em busca da tecla N.
     pub has_key: bool,
-    /// Quantas vezes a tecla N pediu para abrir a janela.
-    pub open_requests: u64,
+    /// Versão do serviço; vazia nos anteriores à 0.2.
+    #[serde(default)]
+    pub version: String,
     pub error: Option<String>,
     /// Preenchido apenas quando pedido.
     pub history: Vec<Sample>,
@@ -131,15 +135,9 @@ pub struct Status {
 /// Cada pedido é uma linha JSON, e a resposta é sempre um `Reply`.
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
-    Get {
-        history: bool,
-    },
+    Get { history: bool },
     SetConfig(Config),
     SetProfile(String),
-    /// Responde quando `open_requests` passar de `seen`, ou após alguns segundos.
-    WaitKey {
-        seen: u64,
-    },
 }
 
 pub type Reply = Result<Status, String>;

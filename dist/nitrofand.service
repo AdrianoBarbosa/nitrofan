@@ -1,5 +1,8 @@
 [Unit]
 Description=NitroFan, controle das FANs do Acer Nitro
+# Sem driver o serviço falha sempre; desiste em vez de tentar para sempre.
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
 ExecStart=/usr/local/bin/nitrofand
@@ -8,11 +11,13 @@ Group=wheel
 UMask=0007
 RuntimeDirectory=nitrofan
 RuntimeDirectoryMode=0750
+# A pasta não pode sumir ao parar: a unit da tecla N deixaria de observá-la.
+RuntimeDirectoryPreserve=yes
 StateDirectory=nitrofan
 Restart=on-failure
 RestartSec=5
 # Garante o modo automático mesmo se o serviço morrer
-ExecStopPost=/bin/sh -c 'for f in /sys/devices/platform/acer-wmi/hwmon/hwmon*/pwm[12]_enable; do echo 2 > "$f"; done'
+ExecStopPost=-/usr/local/bin/nitrofand --release
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -7,7 +7,7 @@ mod key;
 use control::{Controller, Target};
 use hw::Hardware;
 use nitrofan_common::{
-    Config, HISTORY, KeyAction, Mode, Reply, Request, SOCKET, Sample, Status, TICK_SECS,
+    Config, HISTORY, KEY_FILE, KeyAction, Mode, Reply, Request, SOCKET, Sample, Status, TICK_SECS,
 };
 use signal_hook::{consts::TERM_SIGNALS, iterator::Signals};
 use std::{
@@ -15,7 +15,7 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
-    sync::{Arc, Condvar, Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -23,10 +23,6 @@ use std::{
 const CONFIG: &str = "/var/lib/nitrofan/config.json";
 /// A cada quantas leituras os valores são reescritos mesmo sem mudança.
 const REFRESH_EVERY: u32 = 10;
-/// Tempo máximo de um `WaitKey`, menor que o limite de leitura dos clientes.
-const KEY_WAIT: Duration = Duration::from_secs(3);
-/// Acorda quem espera a tecla N.
-static KEY_PRESSED: Condvar = Condvar::new();
 
 #[derive(Default)]
 struct State {
@@ -35,6 +31,7 @@ struct State {
     overheat: bool,
     error: Option<String>,
     has_key: bool,
+    /// Toques na tecla N que pediram a janela.
     open_requests: u64,
 }
 
@@ -44,6 +41,11 @@ enum Event {
 }
 
 fn main() -> io::Result<()> {
+    // Usado pela unit ao parar, mesmo que o serviço tenha morrido.
+    if std::env::args().any(|arg| arg == "--release") {
+        release(&Hardware::open()?);
+        return Ok(());
+    }
     let hardware = Arc::new(Hardware::open()?);
     let state = Arc::new(Mutex::new(State {
         config: load_config(),
@@ -106,7 +108,7 @@ fn main() -> io::Result<()> {
 
         let targets = controller.targets(&state.config, sample.temp);
         let refresh = timed && ticks.is_multiple_of(REFRESH_EVERY);
-        let fans = (0..2).try_for_each(|fan| hardware.apply(fan, targets[fan], refresh));
+        let fans = hardware.apply(targets, refresh);
         // Só uma falha nas FANs devolve o controle ao firmware.
         if fans.is_err() {
             release(&hardware);
@@ -144,7 +146,10 @@ fn on_key(hardware: &Hardware, state: &Mutex<State>, events: &mpsc::Sender<Event
     match state.config.key_action {
         KeyAction::OpenApp => {
             state.open_requests += 1;
-            KEY_PRESSED.notify_all();
+            // O conteúdo muda a cada toque, e a escrita dispara a unit do usuário.
+            if let Err(e) = fs::write(KEY_FILE, state.open_requests.to_string()) {
+                eprintln!("não foi possível pedir a janela: {e}");
+            }
         }
         KeyAction::CycleMode => {
             state.config.mode = match state.config.mode {
@@ -177,10 +182,8 @@ fn on_key(hardware: &Hardware, state: &Mutex<State>, events: &mpsc::Sender<Event
 
 /// Devolve as FANs ao firmware.
 fn release(hardware: &Hardware) {
-    for fan in 0..2 {
-        if let Err(e) = hardware.apply(fan, Target::Auto, false) {
-            eprintln!("falha ao voltar para automático: {e}");
-        }
+    if let Err(e) = hardware.apply([Target::Auto; 2], false) {
+        eprintln!("falha ao voltar para automático: {e}");
     }
 }
 
@@ -249,12 +252,6 @@ fn handle(
         Request::SetProfile(profile) => {
             hardware.set_profile(&profile).map_err(|e| e.to_string())?;
         }
-        Request::WaitKey { seen } => {
-            let state = state.lock().unwrap();
-            let _unused = KEY_PRESSED
-                .wait_timeout_while(state, KEY_WAIT, |state| state.open_requests == seen)
-                .unwrap();
-        }
     }
 
     let state = state.lock().unwrap();
@@ -266,7 +263,7 @@ fn handle(
         overheat: state.overheat,
         has_cool_boost: hardware.has_cool_boost(),
         has_key: state.has_key,
-        open_requests: state.open_requests,
+        version: env!("CARGO_PKG_VERSION").into(),
         error: state.error.clone(),
         history: if history {
             state.history.iter().copied().collect()

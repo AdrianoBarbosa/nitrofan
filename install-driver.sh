@@ -1,14 +1,11 @@
 #!/bin/sh
-# Instala o módulo de kernel acer-wmi-linuwu via DKMS.
-# Uso: ./install-driver.sh [--check | --uninstall | --force]
+# Instala, troca ou remove o módulo de kernel via DKMS.
+# Uso: ./install-driver.sh [--driver linuwu|sense] [--check | --uninstall | --force]
+#   linuwu  acer-wmi-linuwu (padrão)
+#   sense   Linuwu-Sense
 # Rode como usuário comum; a senha de administrador é pedida quando preciso.
 set -eu
 
-REPO=https://github.com/adityaruplaha/acer-wmi-linuwu
-# Versão testada com o NitroFan. É código de kernel: não siga o branch.
-COMMIT=e7227e0e84b3c043f522b1bea8e5c5af31e66bba
-NAME=acer-wmi-linuwu
-VERSION=7.3.0.1
 KERNEL=$(uname -r)
 
 die() {
@@ -16,7 +13,28 @@ die() {
     exit 1
 }
 
-# Modelos em que o módulo expõe o controle das FANs (mesma lista do README).
+# Versões testadas com o NitroFan. É código de kernel: não siga o branch.
+select_driver() {
+    case $1 in
+    linuwu)
+        REPO=https://github.com/adityaruplaha/acer-wmi-linuwu
+        COMMIT=e7227e0e84b3c043f522b1bea8e5c5af31e66bba
+        NAME=acer-wmi-linuwu
+        VERSION=7.3.0.1
+        ;;
+    sense)
+        REPO=https://github.com/0x7375646F/Linuwu-Sense
+        COMMIT=4483b6c38b9bb963ac9ada9ca476578e0c63cc08
+        NAME=linuwu-sense
+        VERSION=1.0
+        ;;
+    *) die "driver desconhecido: $1 (use linuwu ou sense)" ;;
+    esac
+    DRIVER=$1
+}
+
+# Modelos em que o acer-wmi-linuwu expõe o controle das FANs (lista do README).
+# No Linuwu-Sense, a lista é conferida no próprio código baixado.
 supported() {
     case $1 in
     "Nitro AN515-46" | "Nitro AN515-57" | "Nitro AN515-58" | "Nitro ANV15-51") return 0 ;;
@@ -25,33 +43,30 @@ supported() {
     esac
 }
 
-has_pwm() {
-    ls /sys/devices/platform/acer-wmi/hwmon/*/pwm1_enable >/dev/null 2>&1
+has_fans() {
+    ls /sys/devices/platform/acer-wmi/hwmon/*/pwm1_enable >/dev/null 2>&1 ||
+        ls /sys/devices/platform/acer-wmi/*_sense/fan_speed >/dev/null 2>&1
 }
 
+# Cada versão registrada no DKMS tem um atalho `source`.
 installed() {
-    command -v dkms >/dev/null && dkms status 2>/dev/null | grep -q "^$NAME[/,].*installed"
+    ls -d /var/lib/dkms/"$1"/*/source >/dev/null 2>&1
 }
 
 # Pacotes que faltam, com os nomes da distro.
 missing_packages() {
     if command -v pacman >/dev/null; then
         headers=$(cat "/usr/lib/modules/$KERNEL/pkgbase" 2>/dev/null || echo linux)-headers
-        make=make gcc=gcc
     elif command -v apt-get >/dev/null; then
         headers=linux-headers-$KERNEL
-        make=make gcc=gcc
     elif command -v dnf >/dev/null; then
         headers=kernel-devel-$KERNEL
-        make=make gcc=gcc
     else
         headers=linux-headers
-        make=make gcc=gcc
     fi
-    command -v dkms >/dev/null || printf 'dkms '
-    command -v git >/dev/null || printf 'git '
-    command -v make >/dev/null || printf '%s ' "$make"
-    command -v gcc >/dev/null || printf '%s ' "$gcc"
+    for tool in dkms git make gcc; do
+        command -v "$tool" >/dev/null || printf '%s ' "$tool"
+    done
     [ -e "/lib/modules/$KERNEL/build/Makefile" ] || printf '%s ' "$headers"
 }
 
@@ -67,49 +82,162 @@ install_packages() {
     fi
 }
 
+# Trechos que rodam como root, dentro do pkexec. O sh não tem variáveis locais,
+# por isso as das funções começam com `_`.
+ROOT_FUNCTIONS='
+has_fans() {
+    ls /sys/devices/platform/acer-wmi/hwmon/*/pwm1_enable >/dev/null 2>&1 ||
+        ls /sys/devices/platform/acer-wmi/*_sense/fan_speed >/dev/null 2>&1
+}
+remove_dkms() {
+    for _link in /var/lib/dkms/"$1"/*/source; do
+        [ -L "$_link" ] || continue
+        _entry=$(dirname "$_link")
+        _version=$(basename "$_entry")
+        # Sem o código em /usr/src o dkms se recusa a remover a entrada.
+        if [ ! -d "$_link" ]; then
+            rm -rf "$_entry"
+            continue
+        fi
+        dkms remove "$1/$_version" --all || return 1
+        rm -rf "/usr/src/$1-$_version"
+    done
+}
+remove_linuwu() {
+    remove_dkms acer-wmi-linuwu
+}
+remove_sense() {
+    systemctl disable --now linuwu_sense.service 2>/dev/null || true
+    modprobe -r linuwu_sense 2>/dev/null || true
+    remove_dkms linuwu-sense || return 1
+    rm -f /etc/modprobe.d/blacklist-acer_wmi.conf /etc/modules-load.d/linuwu_sense.conf \
+        /etc/tmpfiles.d/linuwu_sense.conf /etc/systemd/system/linuwu_sense.service \
+        "/lib/modules/$(uname -r)/kernel/drivers/platform/x86/linuwu_sense.ko"
+    systemctl daemon-reload
+    depmod -a
+}
+# Carrega o módulo pedido no lugar do que estiver em uso.
+load() {
+    modprobe -r linuwu_sense 2>/dev/null || true
+    modprobe -r acer_wmi 2>/dev/null || true
+    modprobe "$1"
+}
+works() {
+    load "$1" || return 1
+    sleep 2
+    has_fans
+}
+# O DKMS remove de todos os kernels, então instala nos outros também.
+other_kernels() {
+    for _build in /lib/modules/*/build; do
+        [ -e "$_build/Makefile" ] || continue
+        _kernel=$(basename "$(dirname "$_build")")
+        [ "$_kernel" != "$2" ] || continue
+        dkms install "$1" -k "$_kernel" --force ||
+            echo "Aviso: não compilou para o kernel $_kernel."
+    done
+}
+# Para o serviço, lembrando se deve voltar depois.
+stop_service() {
+    was_active=
+    ! systemctl is-active --quiet nitrofand.service || was_active=1
+    systemctl stop nitrofand.service 2>/dev/null || true
+}
+restart_service() {
+    if [ -n "$was_active" ] || systemctl is-enabled --quiet nitrofand.service 2>/dev/null; then
+        systemctl reset-failed nitrofand.service 2>/dev/null || true
+        systemctl restart nitrofand.service || true
+    fi
+}
+'
+
+# Roda dentro do pkexec. O driver anterior só sai depois de o novo funcionar.
+ROOT_INSTALL='
+set -e
+driver=$1 source=$2 name=$3 version=$4 kernel=$5
+stop_service
+trap restart_service EXIT
+remove_dkms "$name"
+rm -rf "/usr/src/$name-$version"
+dkms add "$source"
+dkms build "$name/$version" -k "$kernel"
+dkms install "$name/$version" -k "$kernel" --force
+if [ "$driver" = sense ]; then
+    if ! works linuwu_sense; then
+        echo "O módulo novo não funcionou; voltando ao anterior."
+        remove_sense
+        load acer_wmi
+        exit 1
+    fi
+    echo "blacklist acer_wmi" >/etc/modprobe.d/blacklist-acer_wmi.conf
+    echo linuwu_sense >/etc/modules-load.d/linuwu_sense.conf
+    remove_linuwu
+else
+    if ! works acer_wmi; then
+        echo "O módulo novo não funcionou; voltando ao anterior."
+        remove_linuwu
+        if [ -d /var/lib/dkms/linuwu-sense ] && load linuwu_sense; then :; else load acer_wmi; fi
+        exit 1
+    fi
+    remove_sense
+fi
+other_kernels "$name/$version" "$kernel"
+'
+
 [ "$(id -u)" -ne 0 ] || die "rode sem sudo, como usuário comum"
 
 MODEL=$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo desconhecido)
+action=install
 force=
-case "${1:-}" in
-"") ;;
---force) force=1 ;;
---check)
-    echo "Modelo: $MODEL ($(supported "$MODEL" && echo suportado || echo 'não listado'))"
+select_driver linuwu
+while [ $# -gt 0 ]; do
+    case $1 in
+    --driver)
+        [ $# -gt 1 ] || die "--driver pede linuwu ou sense"
+        select_driver "$2"
+        shift
+        ;;
+    --force) force=1 ;;
+    --check) action=check ;;
+    --uninstall) action=uninstall ;;
+    *) die "opção desconhecida: $1" ;;
+    esac
+    shift
+done
+
+case $action in
+check)
+    echo "Modelo: $MODEL"
     echo "Kernel: $KERNEL"
     echo "Pacotes faltando: $(missing_packages)"
-    echo "Módulo via DKMS: $(installed && echo instalado || echo 'não instalado')"
-    echo "Controle das FANs: $(has_pwm && echo disponível || echo indisponível)"
+    for name in acer-wmi-linuwu linuwu-sense; do
+        echo "$name: $(installed $name && echo instalado || echo 'não instalado')"
+    done
+    echo "Controle das FANs: $(has_fans && echo disponível || echo indisponível)"
     exit 0
     ;;
---uninstall)
-    pkexec sh -c '
-        systemctl stop nitrofand.service 2>/dev/null
-        dkms remove "$1" --all || exit 1
-        modprobe -r acer_wmi && modprobe acer_wmi
-    ' sh "$NAME/$VERSION"
-    echo "Driver original do kernel restaurado."
+uninstall)
+    pkexec sh -c "$ROOT_FUNCTIONS"'
+        set -e
+        systemctl stop nitrofand.service 2>/dev/null || true
+        remove_linuwu
+        remove_sense
+        load acer_wmi
+    '
+    echo "Driver original do kernel restaurado. Sem outro driver, o NitroFan não controla as FANs."
     exit 0
     ;;
-*) die "opção desconhecida: $1" ;;
 esac
 
-if installed; then
-    has_pwm || die "o módulo já está instalado, mas as FANs não aparecem. Reinicie o computador."
-    echo "O módulo já está instalado e o controle das FANs está disponível."
-    exit 0
-fi
-supported "$MODEL" || [ -n "$force" ] ||
-    die "o modelo '$MODEL' não está na lista de suportados (use --force por sua conta e risco)"
+[ "$DRIVER" != linuwu ] || supported "$MODEL" || [ -n "$force" ] ||
+    die "o modelo '$MODEL' não está na lista do $NAME (use --force por sua conta e risco)"
 major=${KERNEL%%.*}
 minor=${KERNEL#*.}
 minor=${minor%%[!0-9]*}
 [ "$major" -gt 6 ] || { [ "$major" -eq 6 ] && [ "$minor" -ge 14 ]; } ||
-    die "o módulo precisa do kernel 6.14 ou mais novo (atual: $KERNEL)"
-[ ! -e /etc/modprobe.d/blacklist-acer_wmi.conf ] && [ ! -d /sys/module/linuwu_sense ] ||
-    die "o Linuwu-Sense está instalado e entra em conflito. Remova antes: $REPO#migrating-from-linuwu-sense"
+    die "o NitroFan precisa do kernel 6.14 ou mais novo (atual: $KERNEL)"
 if command -v mokutil >/dev/null && mokutil --sb-state 2>/dev/null | grep -qi enabled; then
-    echo "Aviso: com Secure Boot ligado, a chave do DKMS precisa estar registrada: $REPO#secure-boot"
+    echo "Aviso: com Secure Boot ligado, a chave do DKMS precisa estar registrada."
 fi
 
 packages=$(missing_packages)
@@ -125,19 +253,20 @@ echo "Baixando $NAME ($COMMIT)"
 git -c advice.detachedHead=false clone -q "$REPO" "$work/src"
 git -c advice.detachedHead=false -C "$work/src" checkout -q "$COMMIT"
 [ "$(git -C "$work/src" rev-parse HEAD)" = "$COMMIT" ] || die "o código baixado não é o esperado"
+[ "$DRIVER" != sense ] || grep -qF "\"$MODEL\"" "$work/src/src/linuwu_sense.c" || [ -n "$force" ] ||
+    die "o modelo '$MODEL' não aparece no código do $NAME (use --force por sua conta e risco)"
 
-echo "Compilando e instalando"
-pkexec sh -c '
-    set -e
-    # Sobra de uma tentativa anterior.
-    dkms remove "$2" --all >/dev/null 2>&1 || true
-    rm -rf "/usr/src/$3"
-    dkms add "$1"
-    dkms install "$2" -k "$4"
-    modprobe -r acer_wmi
-    modprobe acer_wmi
-    systemctl try-restart nitrofand.service 2>/dev/null || true
-' sh "$work/src" "$NAME/$VERSION" "$NAME-$VERSION" "$KERNEL"
+# Teste sem root e sem tocar no sistema: se não compilar, nada muda.
+echo "Testando a compilação"
+cp -r "$work/src" "$work/trial"
+if [ "$DRIVER" = sense ]; then
+    make -s -C "/lib/modules/$KERNEL/build" M="$work/trial" modules
+else
+    make -s -C "/lib/modules/$KERNEL/build" M="$work/trial/src" VERSION="$VERSION" modules
+fi || die "o $NAME não compila no kernel $KERNEL; nada foi alterado"
 
-has_pwm || die "módulo instalado, mas o controle das FANs não apareceu. Veja: journalctl -k | grep acer"
-echo "Pronto: o controle das FANs está disponível."
+echo "Instalando"
+pkexec sh -c "$ROOT_FUNCTIONS$ROOT_INSTALL" sh "$DRIVER" "$work/src" "$NAME" "$VERSION" "$KERNEL" ||
+    die "a instalação não foi concluída"
+
+echo "Pronto: $NAME instalado e controle das FANs disponível."

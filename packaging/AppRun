@@ -1,65 +1,15 @@
 #!/bin/sh
-# Ponto de entrada do AppImage.
+# Ponto de entrada do AppImage: ele é o próprio app.
+#   (sem opções)     abre a janela
+#   --install        instala ou atualiza o serviço
+#   --uninstall      remove o serviço
+#   --install-driver instala o módulo de kernel (aceita --driver linuwu|sense)
 set -eu
 HERE=$(dirname "$(readlink -f "$0")")
 PAYLOAD=$HERE/usr/share/nitrofan
 
-# O root não consegue ler a montagem do AppImage, então copia antes de elevar.
-as_root() {
-    tmp=$(mktemp -d)
-    cp -r "$PAYLOAD/." "$tmp"
-    status=0
-    pkexec "$tmp/install.sh" "$@" || status=$?
-    rm -rf "$tmp"
-    return "$status"
-}
-
-# O início automático só vale no próximo login, e sem o ícone a tecla N não
-# abre a janela. Troca também um ícone antigo que tenha ficado rodando.
-start_tray() {
-    pkill -u "$(id -u)" -f '^(/usr/local/bin/)?nitrofan --tray' || true
-    sleep 1
-    systemd-run --user --collect --quiet /usr/local/bin/nitrofan --tray ||
-        echo "O ícone da bandeja aparece no próximo login." >&2
-}
-
-ask() {
-    question="O NitroFan não está instalado. Instalar agora o serviço e, se faltar, o driver? Será pedida a senha de administrador."
-    if command -v kdialog >/dev/null; then
-        kdialog --title NitroFan --yesno "$question"
-    elif command -v zenity >/dev/null; then
-        zenity --question --title=NitroFan --text="$question"
-    else
-        echo "Serviço não instalado. Execute este AppImage com --install." >&2
-        return 1
-    fi
-}
-
-has_pwm() {
-    ls /sys/devices/platform/acer-wmi/hwmon/*/pwm1_enable >/dev/null 2>&1
-}
-
-case "${1:-}" in
---install-driver)
+if [ "${1:-}" = "--install-driver" ]; then
     shift
     exec "$PAYLOAD/install-driver.sh" "$@"
-    ;;
---install)
-    as_root
-    start_tray
-    has_pwm || echo "Falta o driver. Execute este AppImage com --install-driver." >&2
-    ;;
---uninstall)
-    as_root --uninstall
-    ;;
-*)
-    if [ ! -e /etc/systemd/system/nitrofand.service ] && ask; then
-        if { has_pwm || "$PAYLOAD/install-driver.sh"; } && as_root; then
-            start_tray
-        else
-            echo "A instalação não foi concluída." >&2
-        fi
-    fi
-    exec "$PAYLOAD/target/release/nitrofan" "$@"
-    ;;
-esac
+fi
+exec "$PAYLOAD/target/release/nitrofan" "$@"

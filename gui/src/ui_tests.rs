@@ -1,6 +1,7 @@
 //! Clica na janela sem abrir tela, para testar os botões como o usuário os usa.
 
 use super::*;
+use crate::system::{Driver, Snapshot};
 use eframe::egui::{Event, PointerButton, Pos2, RawInput, Shape, epaint::ClippedShape};
 
 struct Window {
@@ -32,8 +33,11 @@ impl Window {
                 .to_vec(),
             profile: "balanced".into(),
             has_cool_boost: true,
+            version: env!("CARGO_PKG_VERSION").into(),
             ..Status::default()
         };
+        let mut advanced = Advanced::default();
+        advanced.frozen = true;
         let app = App {
             shared: Arc::default(),
             commands: sender,
@@ -45,7 +49,8 @@ impl Window {
             dragged: None,
             appearance: Appearance::new(Choice::System, None),
             settings_open: false,
-            autostart: None,
+            advanced_open: false,
+            advanced,
         };
         Self {
             ctx,
@@ -312,36 +317,68 @@ fn light_theme_still_drives_the_mode_buttons() {
     assert_eq!(window.ctx.theme(), egui::Theme::Light);
 }
 
-#[test]
-fn autostart_toggle_turns_off_and_on() {
-    let dir = std::env::temp_dir().join(format!("nitrofan-ui-autostart-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let system = dir.join("system.desktop");
-    std::fs::write(&system, "[Desktop Entry]\n").unwrap();
-    let user = dir.join("user.desktop");
-
+/// As configurações avançadas abertas sobre um estado fixo.
+fn advanced(snapshot: Snapshot) -> Window {
     let mut window = Window::with_settings(true);
-    window.app.autostart = Some(Autostart::new(system.clone(), user.clone()));
-    window.frame(Vec::new());
-    let shapes = window.frame(Vec::new());
-    let label = find(&shapes, "Iniciar com o sistema").expect("opção");
-    // O interruptor é o retângulo de 44x24 na linha do texto.
-    let toggle = shapes
-        .iter()
-        .find_map(|clipped| match &clipped.shape {
-            Shape::Rect(r)
-                if r.rect.size() == vec2(44.0, 24.0)
-                    && (r.rect.center().y - label.y).abs() < 8.0 =>
-            {
-                Some(r.rect.center())
-            }
-            _ => None,
-        })
-        .expect("interruptor");
+    window.app.advanced.snapshot = snapshot;
+    window.click("Avançado: serviço e driver");
+    assert!(window.app.advanced_open);
+    window
+}
 
-    assert!(window.click_at(toggle).is_empty());
-    assert!(!Autostart::new(system.clone(), user.clone()).enabled());
-    assert!(window.click_at(toggle).is_empty());
-    assert!(Autostart::new(system, user.clone()).enabled() && !user.exists());
-    std::fs::remove_dir_all(&dir).unwrap();
+fn running() -> Snapshot {
+    Snapshot {
+        installed: true,
+        active: true,
+        enabled: true,
+        drivers: [true, false],
+        loaded: Some(Driver::Linuwu),
+        ..Snapshot::default()
+    }
+}
+
+#[test]
+fn removals_and_driver_switch_ask_twice() {
+    for (label, confirm, task) in [
+        (
+            "Remover serviço",
+            "Confirmar: remover serviço",
+            Task::RemoveService,
+        ),
+        ("Parar", "Confirmar: parar", Task::Stop),
+        (
+            "Usar Linuwu-Sense",
+            "Confirmar: usar linuwu-sense",
+            Task::InstallDriver(Driver::Sense),
+        ),
+    ] {
+        let mut window = advanced(running());
+        window.click(label);
+        assert_eq!(window.app.advanced.requested, None, "{label}");
+        window.click(confirm);
+        assert_eq!(window.app.advanced.requested, Some(task), "{label}");
+    }
+}
+
+#[test]
+fn installing_needs_one_click() {
+    let mut window = advanced(Snapshot::default());
+    window.click("Instalar serviço");
+    assert_eq!(window.app.advanced.requested, Some(Task::InstallService));
+    let mut window = advanced(running());
+    window.click("Reinstalar acer-wmi-linuwu");
+    assert_eq!(
+        window.app.advanced.requested,
+        Some(Task::InstallDriver(Driver::Linuwu))
+    );
+}
+
+#[test]
+fn stopped_service_can_be_started() {
+    let mut window = advanced(Snapshot {
+        active: false,
+        ..running()
+    });
+    window.click("Iniciar");
+    assert_eq!(window.app.advanced.requested, Some(Task::Start));
 }

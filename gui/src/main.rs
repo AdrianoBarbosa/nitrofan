@@ -1,19 +1,23 @@
 //! Janela no estilo NitroSense.
 
+mod advanced;
 mod appearance;
-mod autostart;
 mod client;
 mod instance;
+mod system;
 mod theme;
-mod tray;
 mod widgets;
 
+use advanced::Advanced;
 use appearance::{Appearance, Choice};
-use autostart::Autostart;
 use client::Shared;
 use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, UiBuilder, vec2};
 use nitrofan_common::{CPU, Config, GPU, KeyAction, MIN_DUTY, Mode, Request, Status, duty_at};
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+use system::Task;
 use widgets::{Icon, Metric};
 
 const NAMES: [&str; 2] = ["CPU", "GPU"];
@@ -32,12 +36,22 @@ const MODES: [(Mode, &str, &str); 4] = [
 /// Espaço entre os blocos da janela.
 const GAP: f32 = 12.0;
 
-fn main() -> eframe::Result {
-    if std::env::args().any(|arg| arg == "--tray") {
-        tray::run();
-        return Ok(());
+/// Instala ou remove o serviço sem abrir a janela.
+fn headless(task: Task) -> ! {
+    let result = system::run(task, &mut |line| println!("{line}"));
+    if let Err(e) = &result {
+        eprintln!("Erro: {e}");
     }
-    tray::start();
+    std::process::exit(i32::from(result.is_err()));
+}
+
+fn main() -> eframe::Result {
+    match std::env::args().nth(1).as_deref() {
+        Some("--install") => headless(Task::InstallService),
+        Some("--uninstall") => headless(Task::RemoveService),
+        _ => {}
+    }
+    thread::spawn(system::refresh_integration);
     let Some(window) = instance::window() else {
         eprintln!("o NitroFan já está aberto");
         return Ok(());
@@ -73,8 +87,9 @@ struct App {
     dragged: Option<usize>,
     appearance: Appearance,
     settings_open: bool,
-    /// `None` quando o app não está instalado.
-    autostart: Option<Autostart>,
+    /// A janela de configurações mostra a parte avançada.
+    advanced_open: bool,
+    advanced: Advanced,
 }
 
 impl eframe::App for App {
@@ -82,6 +97,14 @@ impl eframe::App for App {
         let shared = self.shared.clone();
         let shared = shared.lock().unwrap();
         self.show(ui, &shared);
+        self.advanced.start(ui.ctx());
+        // Fechar agora mataria a instalação no meio.
+        if ui.input(|i| i.viewport().close_requested()) && self.advanced.busy() {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.settings_open = true;
+            self.advanced_open = true;
+        }
     }
 }
 
@@ -102,7 +125,8 @@ impl App {
             dragged: None,
             appearance,
             settings_open: false,
-            autostart: Autostart::installed(),
+            advanced_open: false,
+            advanced: Advanced::default(),
         }
     }
 
@@ -131,6 +155,7 @@ impl App {
             .show(ui, |ui| {
                 if header(ui, shared, pending, self.settings_open) {
                     self.settings_open = !self.settings_open;
+                    self.advanced_open = false;
                 }
             });
         self.settings(ui.ctx(), shared.status.as_ref());
@@ -139,7 +164,10 @@ impl App {
             .frame(egui::Frame::new().fill(p.bg).inner_margin(14))
             .show(ui, |ui| {
                 let Some(status) = &shared.status else {
-                    placeholder(ui, shared.error.as_deref());
+                    if placeholder(ui, shared.error.as_deref()) {
+                        self.settings_open = true;
+                        self.advanced_open = true;
+                    }
                     return;
                 };
                 alerts(ui, shared, status);
@@ -168,6 +196,8 @@ impl App {
         }
         let p = theme::of(ctx.theme() == egui::Theme::Dark);
         let mut close = false;
+        // Deixa espaço para o cabeçalho e o título da própria janela.
+        let max_height = (ctx.content_rect().height() - 150.0).max(200.0);
         egui::Window::new("Configurações")
             .id(egui::Id::unique("settings-window"))
             .title_bar(false)
@@ -183,69 +213,77 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Configurações").size(17.0).strong());
+                    let title = if self.advanced_open {
+                        "Avançado"
+                    } else {
+                        "Configurações"
+                    };
+                    ui.label(RichText::new(title).size(17.0).strong());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let id = egui::Id::unique("settings-close");
                         close =
                             widgets::icon_button(ui, id, Icon::Close, false, "Fechar").clicked();
+                        if self.advanced_open && ui.button("Voltar").clicked() {
+                            self.advanced_open = false;
+                        }
                     });
                 });
                 ui.add_space(2.0);
-
-                theme::title(ui, "Tema");
-                let items = Choice::ALL.map(|(_, label)| (label, ""));
-                let selected = Choice::ALL
-                    .iter()
-                    .position(|(c, _)| *c == self.appearance.choice());
-                if let Some(i) = widgets::segmented(ui, "theme", &items, selected, 34.0) {
-                    self.appearance.set(Choice::ALL[i].0);
-                }
-                if self.appearance.choice() == Choice::System {
-                    let now = if self.appearance.system_dark() {
-                        "escuro"
-                    } else {
-                        "claro"
-                    };
-                    ui.weak(format!("Segue o tema do sistema, agora {now}."));
-                }
-
-                if let Some(autostart) = &self.autostart {
-                    ui.add_space(8.0);
-                    theme::title(ui, "Inicialização");
-                    ui.horizontal(|ui| {
-                        let mut on = autostart.enabled();
-                        if widgets::toggle(ui, &mut on).changed()
-                            && let Err(e) = autostart.set(on)
-                        {
-                            eprintln!("nitrofan: não foi possível mudar a inicialização: {e}");
+                egui::ScrollArea::vertical()
+                    .id_salt(self.advanced_open)
+                    .max_height(max_height)
+                    // A janela se ajusta ao conteúdo; sem isto sobrariam poucas linhas.
+                    .min_scrolled_height(max_height)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if self.advanced_open {
+                            let version = status.map(|s| s.version.as_str());
+                            self.advanced.ui(ui, version);
+                        } else {
+                            self.preferences(ui, status);
                         }
-                        ui.strong("Iniciar com o sistema");
                     });
-                    ui.weak(
-                        "Mostra o ícone na bandeja ao entrar na sessão. O controle das FANs \
-                         inicia com o computador de qualquer forma.",
-                    );
-                }
-
-                if !status.is_some_and(|s| s.has_key) {
-                    return;
-                }
-                ui.add_space(8.0);
-                theme::title(ui, "Tecla N");
-                let items = KEY_ACTIONS.map(|(_, label)| label);
-                let selected = KEY_ACTIONS
-                    .iter()
-                    .position(|(a, _)| *a == self.draft.key_action);
-                if let Some(i) = widgets::option_list(ui, "key-action", &items, selected) {
-                    self.draft.key_action = KEY_ACTIONS[i].0;
-                }
-                ui.weak(
-                    "\"Abrir\" precisa do ícone da bandeja rodando. Em alguns modelos a \
-                     tecla é tratada pelo driver e esta opção não tem efeito.",
-                );
             });
         if close {
             self.settings_open = false;
+        }
+    }
+
+    /// Tema e tecla N, com a entrada para a parte avançada.
+    fn preferences(&mut self, ui: &mut egui::Ui, status: Option<&Status>) {
+        theme::title(ui, "Tema");
+        let items = Choice::ALL.map(|(_, label)| (label, ""));
+        let selected = Choice::ALL
+            .iter()
+            .position(|(c, _)| *c == self.appearance.choice());
+        if let Some(i) = widgets::segmented(ui, "theme", &items, selected, 34.0) {
+            self.appearance.set(Choice::ALL[i].0);
+        }
+        if self.appearance.choice() == Choice::System {
+            let now = if self.appearance.system_dark() {
+                "escuro"
+            } else {
+                "claro"
+            };
+            ui.weak(format!("Segue o tema do sistema, agora {now}."));
+        }
+
+        if status.is_some_and(|s| s.has_key) {
+            ui.add_space(8.0);
+            theme::title(ui, "Tecla N");
+            let items = KEY_ACTIONS.map(|(_, label)| label);
+            let selected = KEY_ACTIONS
+                .iter()
+                .position(|(a, _)| *a == self.draft.key_action);
+            if let Some(i) = widgets::option_list(ui, "key-action", &items, selected) {
+                self.draft.key_action = KEY_ACTIONS[i].0;
+            }
+            ui.weak("Em alguns modelos a tecla é tratada pelo driver e esta opção não tem efeito.");
+        }
+
+        ui.add_space(8.0);
+        if ui.button("Avançado: serviço e driver").clicked() {
+            self.advanced_open = true;
         }
     }
 
@@ -524,7 +562,8 @@ fn header(ui: &mut egui::Ui, shared: &Shared, pending: bool, settings_open: bool
 }
 
 /// Tela de espera enquanto o serviço não responde.
-fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
+fn placeholder(ui: &mut egui::Ui, error: Option<&str>) -> bool {
+    let mut configure = false;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 2.0 - 110.0).max(16.0));
         theme::card(ui).show(ui, |ui| {
@@ -544,8 +583,8 @@ fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
                 );
                 ui.label(RichText::new(error).color(theme::palette(ui).weak).small());
                 ui.add_space(4.0);
-                ui.label("O NitroFan precisa do serviço nitrofand rodando como root. Confira com:");
-                ui.code("systemctl status nitrofand");
+                ui.label("O NitroFan precisa do driver e do serviço, que rodam no sistema.");
+                configure = ui.button("Configurar serviço e driver").clicked();
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -554,12 +593,22 @@ fn placeholder(ui: &mut egui::Ui, error: Option<&str>) {
             });
         });
     });
+    configure
 }
 
 /// Avisos que precisam de atenção, acima de todo o resto.
 fn alerts(ui: &mut egui::Ui, shared: &Shared, status: &Status) {
     let p = theme::palette(ui);
     let mut any = false;
+    if status.version != env!("CARGO_PKG_VERSION") {
+        theme::banner(
+            ui,
+            p.warm,
+            "Serviço de outra versão.",
+            "Reinstale em Configurações, Avançado. Até lá a tecla N pode não funcionar.",
+        );
+        any = true;
+    }
     if status.overheat {
         theme::banner(
             ui,

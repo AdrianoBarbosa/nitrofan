@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=NitroFan (bandeja)
-Comment=Ícone do NitroFan na bandeja do sistema
-Exec=nitrofan --tray
-Icon=nitrofan
-NoDisplay=true
-X-KDE-autostart-phase=2
